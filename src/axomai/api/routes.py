@@ -9,7 +9,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Query
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Query, Header
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -42,6 +42,40 @@ from axomai.agency.web_operator import browser_navigator, credential_vault, secu
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
 agent = Z1AlphaAgent()
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+
+def _require_api_key(
+    x_api_key: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    """Enforce API key on sensitive/destructive endpoints when AXOMAI_API_KEY is configured."""
+    expected = os.getenv("AXOMAI_API_KEY", "").strip()
+    if not expected:
+        return
+    token = x_api_key
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if token != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
+    """Stream-read an UploadFile in 1 MB chunks, rejecting payloads larger than max_bytes."""
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds maximum allowed size of {max_bytes // (1024 * 1024)} MB.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _sanitize_filename(filename: str) -> str:
@@ -294,12 +328,10 @@ def get_document_page_text(document_id: str, page_number: int, db: Session = Dep
 async def upload_file(file: UploadFile = File(...)):
     """Upload a single file, audit with Z Sentinel, parse into UDM with Z1 Alpha, and cache in PostgreSQL"""
     try:
-        # 1. Read header bytes for Z Sentinel Magic Byte & Malware Inspection
-        header_bytes = await file.read(1024)
-        await file.seek(0)
-        content = await file.read()
+        # 1. Stream-read bounded bytes and inspect header for Z Sentinel Malware Inspection
+        content = await _read_upload_bounded(file)
+        header_bytes = content[:1024]
         file_size = len(content)
-        await file.seek(0)
 
         # 2. Z Sentinel File Security Audit
         audit = z_sentinel_agent.audit_uploaded_file(file.filename, header_bytes, file_size)
@@ -362,11 +394,9 @@ async def upload_batch(files: List[UploadFile] = File(...)):
 
     for file in files:
         try:
-            header_bytes = await file.read(1024)
-            await file.seek(0)
-            content = await file.read()
+            content = await _read_upload_bounded(file)
+            header_bytes = content[:1024]
             file_size = len(content)
-            await file.seek(0)
 
             # Z Sentinel audit
             audit = z_sentinel_agent.audit_uploaded_file(file.filename, header_bytes, file_size)
@@ -788,7 +818,10 @@ def get_task_logs(limit: int = 20, db: Session = Depends(get_db)):
     return results
 
 @router.post("/cleanup-all")
-def cleanup_all_session_data(db: Session = Depends(get_db)):
+def cleanup_all_session_data(
+    db: Session = Depends(get_db),
+    _: None = Depends(_require_api_key),
+):
     """
     Purges all documents, chunks, task logs, and temporary uploaded files
     so database is 100% clean and zero storage is wasted on refresh.
@@ -964,39 +997,39 @@ def export_intelligence_report(req: ExportReportRequest):
         )
 
 @router.get("/memory/telemetry")
-async def get_memory_telemetry():
+def get_memory_telemetry():
     """Returns 4-tier cognitive memory architecture telemetry."""
     return unified_memory_hub.get_memory_telemetry()
 
 @router.get("/memory/search")
-async def search_memory(query: str = Query(..., min_length=2)):
+def search_memory(query: str = Query(..., min_length=2)):
     """Searches across episodic experiences and semantic knowledge graph."""
     brief = unified_memory_hub.synthesize_cognitive_brief(query)
     return brief
 
 @router.post("/evolution/trigger-learn")
-async def trigger_autonomous_learning(topic: Optional[str] = None):
+def trigger_autonomous_learning(topic: Optional[str] = None):
     """Triggers an autonomous internet self-learning and memory consolidation cycle."""
     cycle_res = continuous_learner.run_learning_cycle(custom_topic=topic)
     return cycle_res
 
 @router.get("/supervision/watchdog")
-async def get_watchdog_telemetry():
+def get_watchdog_telemetry():
     """Returns real-time agent watchdog and circuit breaker status."""
     return agent_watchdog.get_telemetry()
 
 @router.get("/proactive/pulse")
-async def get_proactive_pulse():
+def get_proactive_pulse():
     """Returns heartbeat pulse telemetry and active inner monologue stream."""
     return heartbeat_daemon.get_heartbeat_telemetry()
 
 @router.post("/proactive/pulse")
-async def trigger_proactive_pulse():
+def trigger_proactive_pulse():
     """Manually triggers a cognitive pulse to evaluate environmental signals."""
     return heartbeat_daemon.trigger_pulse()
 
 @router.get("/metamorphosis/telemetry")
-async def get_metamorphosis_telemetry():
+def get_metamorphosis_telemetry():
     """Returns code profiler and hot patcher telemetry."""
     return {
         "profiler": code_profiler.get_profiler_telemetry(),
@@ -1004,7 +1037,7 @@ async def get_metamorphosis_telemetry():
     }
 
 @router.post("/swarm/consensus")
-async def execute_swarm_consensus(domains: Optional[List[str]] = None, query: str = "Multi-domain sovereign audit"):
+def execute_swarm_consensus(domains: Optional[List[str]] = None, query: str = "Multi-domain sovereign audit"):
     """Spawns an ephemeral swarm cluster, computes consensus, and purges clones."""
     doms = domains or ["energy", "logistics", "fx_hedging"]
     return swarm_consensus.execute_swarm_mission(doms, query)
@@ -1104,13 +1137,14 @@ async def trigger_cognitive_deliberation():
     return cognitive_core.deliberate_and_act()
 
 @router.post("/cognition/acquire-capability")
-async def acquire_new_capability(
+def acquire_new_capability(
     name: str,
     category: str,
     description: str,
     code: str,
     test_input: Dict[str, Any],
-    expected_output: Any
+    expected_output: Any,
+    _: None = Depends(_require_api_key),
 ):
     """Dynamically compiles, sandboxes, verifies and registers a newly acquired capability."""
     if os.getenv("AXOMAI_ALLOW_UNSAFE_CODE_EXEC") != "true":
@@ -1133,12 +1167,12 @@ async def acquire_new_capability(
 # =========================================================================
 
 @router.post("/evolution/run-cycle")
-async def trigger_self_evolution_cycle():
+def trigger_self_evolution_cycle():
     """Triggers an autonomous self-evolution cycle with benchmark validation and rollback guard."""
     return evolution_manager.run_self_evolution_cycle()
 
 @router.post("/evolution/active-research")
-async def execute_active_research(topic: str = Query(..., min_length=2)):
+def execute_active_research(topic: str = Query(..., min_length=2)):
     """Conducts autonomous multi-question research on an unknown topic and updates knowledge base."""
     return active_researcher.conduct_active_research(topic)
 
@@ -1147,7 +1181,7 @@ async def execute_active_research(topic: str = Query(..., min_length=2)):
 # =========================================================================
 
 @router.post("/sovereignty/relentless-execute")
-async def execute_relentless_mission(goal: str, payload: Optional[Dict[str, Any]] = None):
+def execute_relentless_mission(goal: str, payload: Optional[Dict[str, Any]] = None):
     """
     Executes a mission using the 'Never-Give-Up' protocol: multi-path adaptation,
     dynamic capability synthesis, and self-healing until 100% accomplished.
@@ -1156,7 +1190,7 @@ async def execute_relentless_mission(goal: str, payload: Optional[Dict[str, Any]
     return res
 
 @router.post("/sovereignty/war-game")
-async def simulate_war_game(strategic_goal: str, num_scenarios: int = 5, horizon_days: int = 30):
+def simulate_war_game(strategic_goal: str, num_scenarios: int = 5, horizon_days: int = 30):
     """
     Runs Monte Carlo counterfactual simulations across the World Model to select
     the optimal, battle-tested strategic trajectory.
@@ -1169,7 +1203,7 @@ async def simulate_war_game(strategic_goal: str, num_scenarios: int = 5, horizon
     return res
 
 @router.post("/sovereignty/micro-swarm")
-async def dispatch_micro_swarm(mission_title: str, target_count: int = 6):
+def dispatch_micro_swarm(mission_title: str, target_count: int = 6):
     """
     Deploys an ephemeral army of micro-workers, aggregates consensus, logs to memory,
     and purges all workers from RAM.
@@ -1244,12 +1278,13 @@ async def web_vault_list_credentials():
     }
 
 @router.post("/web-operator/vault/store")
-async def web_vault_store_credential(
+def web_vault_store_credential(
     service_id: str,
     service_name: str,
     username: str,
     secret: str,
-    metadata: Optional[Dict[str, Any]] = None
+    metadata: Optional[Dict[str, Any]] = None,
+    _: None = Depends(_require_api_key),
 ):
     """Encrypts and stores authorized service credentials in local sovereign vault."""
     return credential_vault.store_credential(

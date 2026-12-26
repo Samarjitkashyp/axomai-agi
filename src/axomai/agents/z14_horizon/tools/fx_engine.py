@@ -3,9 +3,10 @@ Z14 Horizon - Global Foreign Exchange (FX) & Currency Hedging Engine.
 Computes cross-currency conversions, forward hedge pricing, and FX volatility bands.
 """
 
+import requests
 from typing import Dict, Any, List
 
-# Benchmark Institutional FX Rates against USD
+# Benchmark Institutional FX Rates against USD (fallback when offline)
 FX_USD_RATES = {
     "USD": 1.0,
     "INR": 86.40,
@@ -18,12 +19,46 @@ FX_USD_RATES = {
 }
 
 class FXEngine:
-    """Manages cross-currency risk, conversion, and forward contract hedging."""
+    """Manages cross-currency risk, live FX conversion, and forward contract hedging."""
 
     def convert_currency(self, amount: float, from_curr: str, to_curr: str) -> Dict[str, Any]:
         f = from_curr.upper().strip()
         t = to_curr.upper().strip()
-        
+        if f == t:
+            return {
+                "from_currency": f,
+                "to_currency": t,
+                "original_amount": amount,
+                "converted_amount": round(amount, 2),
+                "effective_exchange_rate": 1.0,
+                "fx_source": "IDENTITY",
+                "rate_usd_basis": {"from_usd": FX_USD_RATES.get(f, 1.0), "to_usd": FX_USD_RATES.get(t, 1.0)},
+            }
+
+        # Try live Frankfurter ECB FX API first
+        try:
+            resp = requests.get(
+                "https://api.frankfurter.app/latest",
+                params={"amount": amount, "from": f, "to": t},
+                timeout=3.5,
+            )
+            if resp.status_code == 200:
+                rates = resp.json().get("rates", {})
+                if t in rates:
+                    converted = float(rates[t])
+                    eff = converted / amount if amount else 0.0
+                    return {
+                        "from_currency": f,
+                        "to_currency": t,
+                        "original_amount": amount,
+                        "converted_amount": round(converted, 2),
+                        "effective_exchange_rate": round(eff, 4),
+                        "fx_source": "LIVE_FRANKFURTER_ECB_API",
+                        "rate_usd_basis": {"from_usd": FX_USD_RATES.get(f, 1.0), "to_usd": FX_USD_RATES.get(t, 1.0)},
+                    }
+        except Exception:
+            pass
+
         rate_from = FX_USD_RATES.get(f, 1.0)
         rate_to = FX_USD_RATES.get(t, 1.0)
 
@@ -38,6 +73,7 @@ class FXEngine:
             "original_amount": amount,
             "converted_amount": round(converted_amount, 2),
             "effective_exchange_rate": round(effective_rate, 4),
+            "fx_source": "BENCHMARK_FALLBACK",
             "rate_usd_basis": {"from_usd": rate_from, "to_usd": rate_to}
         }
 

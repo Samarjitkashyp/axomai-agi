@@ -162,6 +162,18 @@ class MissionArtifactStore:
         """Retrieves all artifacts produced in a mission."""
         return self._artifacts_cache.get(mission_id, [])
 
+    def export_dossier(self, mission_id: str) -> Dict[str, Any]:
+        """Exports a structured dossier dictionary of all artifacts for a mission."""
+        arts = self.get_artifacts(mission_id)
+        avg_quality = round(sum(a.quality_score for a in arts) / len(arts), 3) if arts else 0.0
+        return {
+            "mission_id": mission_id,
+            "total_artifacts": len(arts),
+            "average_quality_score": avg_quality,
+            "artifacts": [a.model_dump() for a in arts],
+            "exported_at": datetime.now(timezone.utc).isoformat()
+        }
+
     def get_artifact(self, artifact_id: str) -> Optional[MissionArtifact]:
         """Retrieves a specific artifact by its unique ID from memory cache or database."""
         for arts in self._artifacts_cache.values():

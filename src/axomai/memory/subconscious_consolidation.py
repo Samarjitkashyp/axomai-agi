@@ -8,6 +8,7 @@ Executes autonomous background consolidation cycles during idle or pulse periods
 
 import json
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,92 +43,112 @@ class SubconsciousConsolidationDaemon:
         self.twin_file = self.storage_dir / "user_persona_twin.json"
         self.consolidation_history: List[Dict[str, Any]] = []
         self._persona_twin: Optional[UserPersonaTwin] = None
+        self._lock = threading.RLock()
 
     def get_persona_twin(self) -> UserPersonaTwin:
         """Loads or initializes the unified User Persona Twin."""
-        if self._persona_twin is not None:
+        with self._lock:
+            if self._persona_twin is not None:
+                return self._persona_twin
+
+            if self.twin_file.exists():
+                try:
+                    with open(self.twin_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        self._persona_twin = UserPersonaTwin(**data)
+                        return self._persona_twin
+                except Exception:
+                    pass
+
+            self._persona_twin = UserPersonaTwin()
+            self._save_persona_twin()
             return self._persona_twin
-
-        if self.twin_file.exists():
-            try:
-                with open(self.twin_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self._persona_twin = UserPersonaTwin(**data)
-                    return self._persona_twin
-            except Exception:
-                pass
-
-        self._persona_twin = UserPersonaTwin()
-        self._save_persona_twin()
-        return self._persona_twin
 
     def _save_persona_twin(self):
         """Persists the User Persona Twin to disk."""
-        if self._persona_twin:
-            try:
-                with open(self.twin_file, "w", encoding="utf-8") as f:
-                    json.dump(self._persona_twin.model_dump(), f, indent=2)
-            except Exception:
-                pass
+        with self._lock:
+            if self._persona_twin:
+                try:
+                    with open(self.twin_file, "w", encoding="utf-8") as f:
+                        json.dump(self._persona_twin.model_dump(), f, indent=2)
+                except Exception:
+                    pass
 
     def run_consolidation_cycle(self, idle_mode: bool = False) -> Dict[str, Any]:
         """
         Executes a complete 3-phase subconscious sleep & memory consolidation cycle.
         """
-        cycle_start = time.time()
-        now = datetime.now(timezone.utc).isoformat()
-        twin = self.get_persona_twin()
+        with self._lock:
+            cycle_start = time.time()
+            now = datetime.now(timezone.utc).isoformat()
+            twin = self.get_persona_twin()
 
-        # Phase 1: Garbage & Redundancy Pruning
-        prune_stats = self._phase_pruning()
+            # Phase 1: Garbage & Redundancy Pruning
+            prune_stats = self._phase_pruning()
 
-        # Phase 2: Cross-Session Stitching & Persona Twin Synthesis
-        stitch_stats = self._phase_cross_session_stitching(twin)
+            # Phase 2: Cross-Session Stitching & Persona Twin Synthesis
+            stitch_stats = self._phase_cross_session_stitching(twin)
 
-        # Phase 3: Epistemic & Causal Abstraction
-        abstract_stats = self._phase_causal_abstraction(twin)
+            # Phase 3: Epistemic & Causal Abstraction
+            abstract_stats = self._phase_causal_abstraction(twin)
 
-        twin.last_consolidated_at = now
-        self._save_persona_twin()
+            twin.last_consolidated_at = now
+            self._save_persona_twin()
 
-        latency_ms = round((time.time() - cycle_start) * 1000, 2)
-        summary = {
-            "cycle_status": "CONSOLIDATION_NOMINAL",
-            "timestamp": now,
-            "idle_mode": idle_mode,
-            "latency_ms": latency_ms,
-            "phase_1_pruning": prune_stats,
-            "phase_2_stitching": stitch_stats,
-            "phase_3_abstraction": abstract_stats,
-            "total_stitched_sessions": twin.total_sessions_stitched,
-            "active_projects_tracked": len(twin.active_projects),
-            "abstract_axioms_count": len(twin.abstracted_axioms)
-        }
+            latency_ms = round((time.time() - cycle_start) * 1000, 2)
+            summary = {
+                "cycle_status": "CONSOLIDATION_NOMINAL",
+                "timestamp": now,
+                "idle_mode": idle_mode,
+                "latency_ms": latency_ms,
+                "phase_1_pruning": prune_stats,
+                "phase_2_stitching": stitch_stats,
+                "phase_3_abstraction": abstract_stats,
+                "total_stitched_sessions": twin.total_sessions_stitched,
+                "active_projects_tracked": len(twin.active_projects),
+                "abstract_axioms_count": len(twin.abstracted_axioms)
+            }
 
-        self.consolidation_history.append(summary)
-        if len(self.consolidation_history) > 20:
-            self.consolidation_history.pop(0)
+            self.consolidation_history.append(summary)
+            if len(self.consolidation_history) > 20:
+                self.consolidation_history.pop(0)
 
-        return summary
+            return summary
 
     def _phase_pruning(self) -> Dict[str, Any]:
         """Prunes dead, superseded, or contradictory clutter."""
         pruned_triples = 0
         cleaned_sessions = 0
 
-        # Prune very old superseded triples if active count is high
+        # Prune refuted triples and superseded triples
         try:
             with semantic_graph_memory._get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                     DELETE FROM semantic_triples 
-                    WHERE epistemic_status = 'SUPERSEDED' 
-                      AND confidence < 0.5
+                    WHERE epistemic_status = 'REFUTED'
+                       OR (epistemic_status = 'SUPERSEDED' AND valid_to IS NOT NULL)
                 """)
                 pruned_triples = cursor.rowcount
                 conn.commit()
         except Exception:
             pass
+
+        # Prune empty or corrupted session conversation files
+        if self.sessions_dir.exists():
+            for sfile in list(self.sessions_dir.glob("*.json")):
+                try:
+                    with open(sfile, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if data.get("turns_count", 0) == 0 and not data.get("turns"):
+                        sfile.unlink()
+                        cleaned_sessions += 1
+                except Exception:
+                    try:
+                        sfile.unlink()
+                        cleaned_sessions += 1
+                    except Exception:
+                        pass
 
         return {
             "pruned_superseded_triples": pruned_triples,

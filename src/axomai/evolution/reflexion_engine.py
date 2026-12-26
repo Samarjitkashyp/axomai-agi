@@ -44,7 +44,7 @@ class ReflexionEngine:
         substance_score = min(1.0, len(words) / 80.0)
 
         # 2. Mathematical/Metric density (presence of numbers, percentages, currency, units)
-        math_matches = re.findall(r'(\d+\.?\d*[%₹$€kwh|MW|GW|tCO2e|FoS|SPI|CPI])', output_text)
+        math_matches = re.findall(r'(\d+\.?\d*(?:%|₹|\$|€|kwh|MW|GW|tCO2e|FoS|SPI|CPI))', output_text)
         metric_score = min(1.0, len(math_matches) / 3.0)
 
         # 3. Structural clarity (presence of tables, bullet points, headers)

@@ -44,6 +44,7 @@ AGENT_NAME_MAP = {
     "z15": "Z15 Sovereign (Global Cyber Defense & Threat Intel)",
     "z16": "Z16 Omni (Global Geospatial & Satellite Vision)",
     "z17": "Z17 Apex-Global (Wall Street & Private Equity Valuation)",
+    "z18": "Z18 Vanguard (Autonomous SEO, AEO & GEO Intelligence)",
     "y1": "Y1 Annapurna (Agri-Science & Commodity Futures)",
     "y2": "Y2 Urja (Green Energy & Carbon Credits)",
     "y3": "Y3 Sanjeevani (Sovereign Healthcare & Cold-Chain)",
@@ -117,9 +118,12 @@ class MissionPlanner:
                     "- z2: Live web research, competitor benchmarks, current 2024-2025 market trends.\n"
                     "- z3: Database SQL querying, sales analysis, financial modeling, trajectory forecasting.\n"
                     "- z4: Python data processing, custom sandbox calculations, API integrations.\n"
+                    "- z5: Task scheduling, cron automation, proactive executive briefings.\n"
+                    "- z6: Omnichannel communications, voice synthesis, meeting intelligence.\n"
                     "- z7: PowerPoint deck generation, visual executive summaries, interactive widgets.\n"
                     "- z8: Legal contracts, DPDP statutory compliance, risk mitigation agreements.\n"
-                    "- z9: Knowledge graph mapping, organizational episodic memory.\n\n"
+                    "- z9: Knowledge graph mapping, organizational episodic memory.\n"
+                    "- z18: Autonomous SEO, AEO & GEO website audits and remediation.\n\n"
                     "Return ONLY valid JSON matching this exact structure:\n"
                     "{\n"
                     '  "title": "Short Project Title",\n'

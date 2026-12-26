@@ -117,7 +117,7 @@ class UnifiedHyperMemoryHub:
         if not content:
             return {"status": "EMPTY"}
 
-        # 1. Session Memory Record
+        # 1. Session Memory Record (also updates Working Memory Tier 1)
         self.session.record_turn(
             session_id=session_id,
             role=role,
@@ -125,13 +125,7 @@ class UnifiedHyperMemoryHub:
             agent_name=agent_name
         )
 
-        # 2. Working Memory Turn
-        try:
-            self.working.push_turn(role=role, content=content, agent_id=agent_name)
-        except Exception:
-            pass
-
-        # 3. 4D Temporal Knowledge Graph Extraction
+        # 2. 4D Temporal Knowledge Graph Extraction
         extracted_triples = []
         try:
             extracted_triples = self.semantic.extract_and_ingest_triples_from_text(

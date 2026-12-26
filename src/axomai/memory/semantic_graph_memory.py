@@ -445,24 +445,26 @@ class SemanticGraphMemory:
                 LIMIT ?
             """, (kw, kw, kw, limit))
             return [dict(r) for r in cursor.fetchall()]
-            return [dict(r) for r in cursor.fetchall()]
 
     def get_stats(self) -> Dict[str, Any]:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM semantic_entities")
             total_entities = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM semantic_triples WHERE epistemic_status = 'ACTIVE'")
-            active_triples = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM semantic_triples WHERE epistemic_status = 'SUPERSEDED'")
-            superseded_triples = cursor.fetchone()[0]
+            cursor.execute("SELECT epistemic_status, COUNT(*) FROM semantic_triples GROUP BY epistemic_status")
+            status_counts = {row[0]: row[1] for row in cursor.fetchall()}
+
+        total_triples = sum(status_counts.values())
+        active_triples = status_counts.get("ACTIVE", 0)
+        superseded_triples = status_counts.get("SUPERSEDED", 0)
 
         return {
             "total_entities": total_entities,
-            "total_triples": active_triples + superseded_triples,
+            "total_triples": total_triples,
             "active_triples": active_triples,
             "superseded_triples": superseded_triples,
-            "graph_density": round((active_triples + superseded_triples) / max(1, total_entities), 2)
+            "status_breakdown": status_counts,
+            "graph_density": round(total_triples / max(1, total_entities), 2)
         }
 
 semantic_graph_memory = SemanticGraphMemory()

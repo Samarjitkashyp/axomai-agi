@@ -10,6 +10,7 @@ Solves the context amnesia problem across multi-turn sessions:
 """
 
 import json
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,6 +50,21 @@ class SessionConversationMemory:
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self._cache: Dict[str, SessionHistory] = {}
 
+    def _sanitize_session_id(self, session_id: str) -> str:
+        """Sanitizes session_id to prevent path traversal outside sessions_dir."""
+        raw = str(session_id or "default")
+        safe = re.sub(r"[^a-zA-Z0-9_-]", "_", raw).strip("_")
+        return safe or "default"
+
+    def _session_file_path(self, session_id: str) -> Path:
+        """Builds a validated path inside sessions_dir."""
+        safe_id = self._sanitize_session_id(session_id)
+        base_dir = self.sessions_dir.resolve()
+        candidate = (base_dir / f"{safe_id}.json").resolve()
+        if candidate.parent != base_dir:
+            raise ValueError(f"Invalid session_id path traversal attempt: {session_id!r}")
+        return candidate
+
     def _estimate_tokens(self, text: str) -> int:
         """Fast, robust token estimator (~1.35 tokens per whitespace-separated word)."""
         words = len(text.strip().split())
@@ -56,31 +72,33 @@ class SessionConversationMemory:
 
     def get_session(self, session_id: str) -> Optional[SessionHistory]:
         """Retrieves session if exists, else None."""
-        if session_id in self._cache:
-            return self._cache[session_id]
-        file_path = self.sessions_dir / f"{session_id}.json"
+        safe_id = self._sanitize_session_id(session_id)
+        if safe_id in self._cache:
+            return self._cache[safe_id]
+        file_path = self._session_file_path(safe_id)
         if file_path.exists():
-            return self.get_or_create_session(session_id)
+            return self.get_or_create_session(safe_id)
         return None
 
     def get_or_create_session(self, session_id: str) -> SessionHistory:
         """Retrieves session from cache or loads from disk."""
-        if session_id in self._cache:
-            return self._cache[session_id]
+        safe_id = self._sanitize_session_id(session_id)
+        if safe_id in self._cache:
+            return self._cache[safe_id]
 
-        file_path = self.sessions_dir / f"{session_id}.json"
+        file_path = self._session_file_path(safe_id)
         if file_path.exists():
             try:
                 with open(file_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     session = SessionHistory(**data)
-                    self._cache[session_id] = session
+                    self._cache[safe_id] = session
                     return session
             except Exception:
                 pass
 
-        session = SessionHistory(session_id=session_id)
-        self._cache[session_id] = session
+        session = SessionHistory(session_id=safe_id)
+        self._cache[safe_id] = session
         return session
 
     def record_turn(
@@ -146,7 +164,7 @@ class SessionConversationMemory:
 
     def _persist_session(self, session: SessionHistory):
         """Saves session state to storage."""
-        file_path = self.sessions_dir / f"{session.session_id}.json"
+        file_path = self._session_file_path(session.session_id)
         try:
             with open(file_path, "w", encoding="utf-8") as f:
                 json.dump(session.model_dump(), f, indent=2)

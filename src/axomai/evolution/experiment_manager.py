@@ -145,7 +145,7 @@ class ExperimentManager:
                 test_inputs=target.test_inputs,
                 expected_outputs=target.expected_outputs
             )
-            if sb_res.get("status") in ["HOT_PATCH_VERIFIED_AND_APPLIED", "SUCCESS"]:
+            if sb_res.get("status") in ["HOT_PATCH_VERIFIED_AND_APPLIED", "HOT_PATCHED_LIVE_SUCCESS", "SUCCESS"]:
                 promoted = True
                 self.improvements_count += 1
                 # Increment cognitive version: v4.0 -> v4.1
@@ -281,7 +281,7 @@ class ExperimentManager:
             f"# [Variant A: Memoized Fast-Path]\n_memo_cache = {{}}\ndef {fn}("
         )
         if "return " in code_a:
-            code_a = code_a.replace(f"def {fn}", f"def _inner_{fn}") + f"\ndef {fn}(**kwargs):\n    key = tuple(sorted(kwargs.items()))\n    if key not in _memo_cache:\n        _memo_cache[key] = _inner_{fn}(**kwargs)\n    return _memo_cache[key]\n"
+            code_a = code_a.replace(f"def {fn}", f"def _inner_{fn}") + f"\ndef {fn}(**kwargs):\n    import json\n    key = json.dumps(kwargs, sort_keys=True, default=str)\n    if key not in _memo_cache:\n        _memo_cache[key] = _inner_{fn}(**kwargs)\n    return _memo_cache[key]\n"
 
         # Variant B: Defensive Coercion
         code_b = target.baseline_code.replace(

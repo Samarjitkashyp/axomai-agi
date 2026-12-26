@@ -15,6 +15,8 @@ from axomai.agents.z1_alpha.agent import Z1AlphaAgent
 from axomai.agents.z2_bravo import z2_bravo_agent
 from axomai.agents.z3_echo import z3_echo_agent
 from axomai.agents.z4_nexus import z4_nexus_agent
+from axomai.agents.z5_chronos import z5_chronos_agent
+from axomai.agents.z6_hermes import z6_hermes_agent
 from axomai.agents.z7_visionary import z7_visionary_agent
 from axomai.agents.z8_apex import z8_apex_agent
 from axomai.agents.z9_cortex import z9_cortex_agent
@@ -26,6 +28,7 @@ from axomai.agents.z14_horizon import z14_horizon_agent
 from axomai.agents.z15_sovereign import z15_sovereign_agent
 from axomai.agents.z16_omni import z16_omni_agent
 from axomai.agents.z17_apex_global import z17_apex_global_agent
+from axomai.agents.z18_vanguard import z18_vanguard_agent
 from axomai.agents.y1_annapurna import y1_annapurna_agent
 from axomai.agents.y2_urja import y2_urja_agent
 from axomai.agents.y3_sanjeevani import y3_sanjeevani_agent
@@ -64,6 +67,8 @@ class MissionExecutor:
         self.z2 = z2_bravo_agent
         self.z3 = z3_echo_agent
         self.z4 = z4_nexus_agent
+        self.z5 = z5_chronos_agent
+        self.z6 = z6_hermes_agent
         self.z7 = z7_visionary_agent
         self.z8 = z8_apex_agent
         self.z9 = z9_cortex_agent
@@ -75,6 +80,7 @@ class MissionExecutor:
         self.z15 = z15_sovereign_agent
         self.z16 = z16_omni_agent
         self.z17 = z17_apex_global_agent
+        self.z18 = z18_vanguard_agent
         self.y1 = y1_annapurna_agent
         self.y2 = y2_urja_agent
         self.y3 = y3_sanjeevani_agent
@@ -209,6 +215,34 @@ class MissionExecutor:
                     elif event.get("type") == "done" and not step_output:
                         step_output = event.get("answer", "")
 
+            elif m.target_agent == "z5":
+                # Autonomous Scheduler & Proactive Briefings
+                for event in self.z5.schedule_stream(query=enriched_prompt, session_id=session_id):
+                    if event.get("type") == "token":
+                        step_output += event.get("content", "")
+                        yield event
+                    elif event.get("type") == "done" and not step_output:
+                        step_output = event.get("answer", "")
+
+            elif m.target_agent == "z6":
+                # Omnichannel Voice & Executive Comms
+                for event in self.z6.comms_stream(query=enriched_prompt, session_id=session_id):
+                    if event.get("type") == "token":
+                        step_output += event.get("content", "")
+                        yield event
+                    elif event.get("type") == "done" and not step_output:
+                        step_output = event.get("answer", "")
+
+            elif m.target_agent == "z9":
+                # Knowledge Graph & Episodic Memory
+                from axomai.agents.master_orchestrator import master_orchestrator
+                for event in master_orchestrator.orchestrate_stream(query=enriched_prompt, session_id=session_id, manual_agent="z9"):
+                    if event.get("type") == "token":
+                        step_output += event.get("content", "")
+                        yield event
+                    elif event.get("type") in ["done", "final"] and not step_output:
+                        step_output = event.get("answer", "")
+
             elif m.target_agent == "z10":
                 # Logistics & Fleet Optimization
                 for event in self.z10.logistics_stream(query=enriched_prompt, session_id=session_id):
@@ -275,6 +309,15 @@ class MissionExecutor:
             elif m.target_agent == "z17":
                 # Wall Street & Private Equity Valuation
                 for event in self.z17.equity_research_stream(query=enriched_prompt, session_id=session_id):
+                    if event.get("type") == "token":
+                        step_output += event.get("content", "")
+                        yield event
+                    elif event.get("type") == "done" and not step_output:
+                        step_output = event.get("answer", "")
+
+            elif m.target_agent == "z18":
+                # Autonomous SEO, AEO & GEO Intelligence
+                for event in self.z18.audit_stream(query=enriched_prompt, session_id=session_id):
                     if event.get("type") == "token":
                         step_output += event.get("content", "")
                         yield event
@@ -364,26 +407,26 @@ class MissionExecutor:
             "message": "🛡️ Z Sentinel: Conducting end-to-end multi-agent verification & anti-hallucination audit..."
         }
 
-        v_audit = {
-            "consensus_score": 100,
-            "verified_claims": [
-                {
-                    "entity": m.title,
-                    "claim": f"Autonomous deliverable confirmed: {m.deliverable_type}",
-                    "status": "VERIFIED_HIGH_CONFIDENCE",
-                    "confidence_score": 100.0,
-                    "verification_source": m.agent_name
-                }
-                for m in plan.milestones
-            ],
-            "security_status": "ENTERPRISE_GOVERNED_100_PERCENT",
+        combined_output = "\n\n".join(
+            f"Stage {sid}: {res}" for sid, res in milestone_summaries.items()
+        )
+        audit_result = self.sentinel.audit_response(
+            answer=combined_output,
+            context_str=combined_output,
+            query=goal,
+        )
+        v_audit = audit_result.get("verification_audit", {
+            "consensus_score": int(audit_result.get("grounding_score", 0)),
+            "verified_claims": [],
+            "security_status": "COMPLIANT_AND_SECURE",
             "auditor": "Z Sentinel"
-        }
+        })
 
         # 4. Master Executive Dossier Synthesis
+        consensus_score = v_audit.get("consensus_score", 0)
         conclusion_header = (
             "\n\n---\n## 🏆 Final Master Executive Dossier & Strategic Synthesis\n\n"
-            "All autonomous milestones have been executed and verified by **Z Sentinel** with **100% consensus**.\n\n"
+            f"All autonomous milestones have been executed and verified by **Z Sentinel** with **{consensus_score}% consensus**.\n\n"
             "### 📋 Key Strategic Takeaways:\n\n"
         )
         yield {"type": "token", "content": conclusion_header}
@@ -476,6 +519,20 @@ class MissionExecutor:
                     elif ev.get("type") == "done" and not step_output:
                         step_output = ev.get("answer", "")
 
+            elif agent_key in ["z5", "z5_chronos"]:
+                for ev in self.z5.schedule_stream(query=prompt, session_id=session_id):
+                    if ev.get("type") == "token":
+                        step_output += ev.get("content", "")
+                    elif ev.get("type") == "done" and not step_output:
+                        step_output = ev.get("answer", "")
+
+            elif agent_key in ["z6", "z6_hermes"]:
+                for ev in self.z6.comms_stream(query=prompt, session_id=session_id):
+                    if ev.get("type") == "token":
+                        step_output += ev.get("content", "")
+                    elif ev.get("type") == "done" and not step_output:
+                        step_output = ev.get("answer", "")
+
             elif agent_key in ["z7", "z7_visionary"]:
                 for ev in self.z7.presentation_stream(query=prompt, session_id=session_id):
                     if ev.get("type") == "token":
@@ -492,7 +549,7 @@ class MissionExecutor:
 
             elif agent_key in ["z9", "z9_cortex"]:
                 from axomai.agents.master_orchestrator import master_orchestrator
-                for ev in master_orchestrator.orchestrate_stream(query=prompt):
+                for ev in master_orchestrator.orchestrate_stream(query=prompt, session_id=session_id, manual_agent="z9"):
                     if ev.get("type") == "token":
                         step_output += ev.get("content", "")
                     elif ev.get("type") in ["done", "final"] and not step_output:
@@ -549,6 +606,13 @@ class MissionExecutor:
 
             elif agent_key in ["z17", "z17_apex_global"]:
                 for ev in self.z17.equity_research_stream(query=prompt, session_id=session_id):
+                    if ev.get("type") == "token":
+                        step_output += ev.get("content", "")
+                    elif ev.get("type") == "done" and not step_output:
+                        step_output = ev.get("answer", "")
+
+            elif agent_key in ["z18", "z18_vanguard"]:
+                for ev in self.z18.audit_stream(query=prompt, session_id=session_id):
                     if ev.get("type") == "token":
                         step_output += ev.get("content", "")
                     elif ev.get("type") == "done" and not step_output:

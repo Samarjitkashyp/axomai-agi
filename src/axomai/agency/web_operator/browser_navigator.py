@@ -5,13 +5,15 @@ field autofill submission, and automated document downloading/ingestion
 within strict sovereign and human-in-the-loop security protocols.
 """
 
+import ipaddress
+import socket
 import time
 import httpx
 from bs4 import BeautifulSoup
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from axomai.config import settings
 from axomai.agency.web_operator.security_gate_protocol import security_gate_protocol
@@ -30,6 +32,55 @@ class AutonomousBrowserNavigator:
             "User-Agent": "AxomAI-Hyperion/4.0.0 (Sovereign Autonomous Agent; Authorized Digital Operator)"
         }
         self.navigation_history: List[Dict[str, Any]] = []
+
+    def _validate_url_ssrf(self, url: str) -> Optional[str]:
+        """
+        Validates URL scheme and resolved IP addresses against private, loopback,
+        link-local, multicast, unspecified, and reserved ranges (SSRF guard).
+        Returns an error string if blocked, or None if safe.
+        """
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return f"Unsupported URL scheme for '{url}'. Only http:// and https:// are permitted."
+
+        hostname = parsed.hostname
+        if not hostname:
+            return f"Invalid URL '{url}': missing hostname."
+
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            addr_info = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            return f"DNS resolution failed for host '{hostname}': {exc}"
+
+        if not addr_info:
+            return f"DNS resolution returned no addresses for host '{hostname}'."
+
+        for _, _, _, _, sockaddr in addr_info:
+            ip_str = str(sockaddr[0]).split("%")[0]
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+            except ValueError:
+                return f"Invalid resolved IP address '{ip_str}' for host '{hostname}'."
+
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_reserved
+                or ip_obj.is_multicast
+                or ip_obj.is_unspecified
+                or not ip_obj.is_global
+            ):
+                return f"SSRF Guard: Access to non-public IP '{ip_obj}' for host '{hostname}' is blocked."
+
+        return None
+
+    def _ssrf_request_hook(self, request: httpx.Request) -> None:
+        """Enforces SSRF validation on every outbound request, including redirects."""
+        ssrf_error = self._validate_url_ssrf(str(request.url))
+        if ssrf_error:
+            raise ValueError(ssrf_error)
 
     def navigate_and_inspect(self, url: str) -> Dict[str, Any]:
         """
@@ -50,8 +101,22 @@ class AutonomousBrowserNavigator:
                 "timestamp": now,
             }
 
+        ssrf_error = self._validate_url_ssrf(url)
+        if ssrf_error:
+            return {
+                "url": url,
+                "error": ssrf_error,
+                "status": "SSRF_BLOCKED",
+                "timestamp": now,
+            }
+
         try:
-            with httpx.Client(timeout=10.0, follow_redirects=True, headers=self.session_headers) as client:
+            with httpx.Client(
+                timeout=10.0,
+                follow_redirects=True,
+                headers=self.session_headers,
+                event_hooks={"request": [self._ssrf_request_hook]},
+            ) as client:
                 res = client.get(url)
                 duration_ms = round((time.time() - t0) * 1000, 2)
 
@@ -158,8 +223,22 @@ class AutonomousBrowserNavigator:
                 "timestamp": now
             }
 
+        ssrf_error = self._validate_url_ssrf(action_url)
+        if ssrf_error:
+            return {
+                "action_url": action_url,
+                "status": "SSRF_BLOCKED",
+                "error": ssrf_error,
+                "timestamp": now,
+            }
+
         try:
-            with httpx.Client(timeout=15.0, follow_redirects=True, headers=self.session_headers) as client:
+            with httpx.Client(
+                timeout=15.0,
+                follow_redirects=True,
+                headers=self.session_headers,
+                event_hooks={"request": [self._ssrf_request_hook]},
+            ) as client:
                 if method.upper() == "POST":
                     res = client.post(action_url, data=form_fields)
                 else:
@@ -217,8 +296,22 @@ class AutonomousBrowserNavigator:
                 "timestamp": now
             }
 
+        ssrf_error = self._validate_url_ssrf(download_url)
+        if ssrf_error:
+            return {
+                "download_url": download_url,
+                "status": "SSRF_BLOCKED",
+                "error": ssrf_error,
+                "timestamp": now,
+            }
+
         try:
-            with httpx.Client(timeout=20.0, follow_redirects=True, headers=self.session_headers) as client:
+            with httpx.Client(
+                timeout=20.0,
+                follow_redirects=True,
+                headers=self.session_headers,
+                event_hooks={"request": [self._ssrf_request_hook]},
+            ) as client:
                 res = client.get(download_url)
                 if res.status_code == 200:
                     dest_path.write_bytes(res.content)

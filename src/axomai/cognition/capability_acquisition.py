@@ -6,6 +6,7 @@ Task -> Capability Check -> Missing Detected -> Tool Synthesis -> Sandboxed Comp
 -> Unit Test Validation -> Security Gate -> Dynamic Registration -> Execution.
 """
 
+import ast
 import time
 import inspect
 from datetime import datetime, timezone
@@ -44,26 +45,59 @@ class CapabilityAcquisitionEngine:
                 "message": "Capability already registered in registry."
             }
 
-        # 2. Security scan
-        prohibited = ["os.system", "subprocess", "rmtree", "socket", "open(", "eval("]
-        for p in prohibited:
-            if p in python_code:
+        # 2. Security scan via AST validation
+        try:
+            tree = ast.parse(python_code)
+        except SyntaxError as e:
+            return {
+                "status": "REJECTED_UNSAFE",
+                "capability_name": capability_name,
+                "reason": f"Syntax error in synthesized code: {e}"
+            }
+
+        dangerous_builtins = {
+            "eval", "exec", "compile", "open", "__import__",
+            "globals", "locals", "vars", "getattr", "setattr", "delattr",
+            "__builtins__",
+        }
+        allowed_modules = {"math", "json", "re", "datetime", "typing"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
                 return {
                     "status": "REJECTED_UNSAFE",
                     "capability_name": capability_name,
-                    "reason": f"Synthesized code violated security sandbox rule: contains '{p}'"
+                    "reason": f"Synthesized code violated security sandbox rule: dunder attribute '{node.attr}'"
                 }
+            if isinstance(node, ast.Name) and node.id in dangerous_builtins:
+                return {
+                    "status": "REJECTED_UNSAFE",
+                    "capability_name": capability_name,
+                    "reason": f"Synthesized code violated security sandbox rule: dangerous builtin '{node.id}'"
+                }
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in allowed_modules:
+                        return {
+                            "status": "REJECTED_UNSAFE",
+                            "capability_name": capability_name,
+                            "reason": f"Synthesized code violated security sandbox rule: blocked import '{alias.name}'"
+                        }
+            if isinstance(node, ast.ImportFrom):
+                if node.level != 0 or not node.module or node.module.split(".")[0] not in allowed_modules:
+                    return {
+                        "status": "REJECTED_UNSAFE",
+                        "capability_name": capability_name,
+                        "reason": f"Synthesized code violated security sandbox rule: blocked import '{node.module}'"
+                    }
 
         # 3. Sandboxed Compilation
-        def _safe_import(name, *args, **kwargs):
-            allowed = {"math", "json", "re", "datetime", "typing"}
-            if name in allowed:
-                return __import__(name, *args, **kwargs)
+        def _safe_import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
+            if level == 0 and name.split(".")[0] in allowed_modules:
+                return __import__(name, globals, locals, fromlist, level)
             raise ImportError(f"Module '{name}' blocked in acquisition sandbox.")
 
-        safe_builtins = {
+        safe_builtins: Dict[str, Any] = {
             "__import__": _safe_import,
-            "math": __import__("math"),
             "range": range,
             "len": len,
             "min": min,
@@ -74,13 +108,28 @@ class CapabilityAcquisitionEngine:
             "float": float,
             "int": int,
             "str": str,
+            "bool": bool,
             "list": list,
-            "dict": dict
+            "dict": dict,
+            "tuple": tuple,
+            "set": set,
+            "enumerate": enumerate,
+            "zip": zip,
+            "sorted": sorted,
+            "any": any,
+            "all": all,
+            "isinstance": isinstance,
+            "Exception": Exception,
+            "ValueError": ValueError,
+            "TypeError": TypeError,
+            "KeyError": KeyError,
+            "IndexError": IndexError,
+            "ZeroDivisionError": ZeroDivisionError,
         }
-        scope = {}
+        scope: Dict[str, Any] = {"__builtins__": safe_builtins}
 
         try:
-            exec(python_code, {"__builtins__": safe_builtins}, scope)
+            exec(python_code, scope, scope)
             if "execute" not in scope or not callable(scope["execute"]):
                 return {
                     "status": "COMPILATION_ERROR",

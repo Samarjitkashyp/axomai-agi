@@ -22,9 +22,13 @@ class ActionRunner:
 
     def get_system_vitals(self, token_id: Optional[str] = None) -> Dict[str, Any]:
         """Gathers host OS vitals, CPU, memory, and disk health metrics."""
-        # Token validation: default to master token if internal call, otherwise enforce READ
-        active_token = token_id or capability_guard.master_token
-        capability_guard.enforce_capability(active_token, Capability.READ, resource_target="system_vitals")
+        if not token_id:
+            capability_guard.verify_capability(None, Capability.READ, resource_target="system_vitals")
+            return {
+                "status": "ACCESS_DENIED",
+                "error": "Explicit capability token_id is required.",
+            }
+        capability_guard.enforce_capability(token_id, Capability.READ, resource_target="system_vitals")
 
         now = datetime.now(timezone.utc).isoformat()
         
@@ -58,8 +62,13 @@ class ActionRunner:
         Autonomously formats, compiles, and writes an executive document in storage/generated/.
         Strictly requires WRITE capability token.
         """
-        active_token = token_id or capability_guard.master_token
-        capability_guard.enforce_capability(active_token, Capability.WRITE, resource_target="storage/generated")
+        if not token_id:
+            capability_guard.verify_capability(None, Capability.WRITE, resource_target="storage/generated")
+            return {
+                "status": "ACCESS_DENIED",
+                "error": "Explicit capability token_id is required.",
+            }
+        capability_guard.enforce_capability(token_id, Capability.WRITE, resource_target="storage/generated")
 
         now = datetime.now(timezone.utc).isoformat()
         clean_title = "".join(c if c.isalnum() or c in ['_', '-'] else '_' for c in artifact_title.lower())
@@ -86,8 +95,13 @@ class ActionRunner:
         Safely scans and purges stale temporary files in the uploads/temp directory.
         Strictly requires DELETE capability token (preventing unauthorized deletions).
         """
-        active_token = token_id or capability_guard.master_token
-        capability_guard.enforce_capability(active_token, Capability.DELETE, resource_target="storage/temp")
+        if not token_id:
+            capability_guard.verify_capability(None, Capability.DELETE, resource_target="storage/temp")
+            return {
+                "status": "ACCESS_DENIED",
+                "error": "Explicit capability token_id is required.",
+            }
+        capability_guard.enforce_capability(token_id, Capability.DELETE, resource_target="storage/temp")
 
         now = datetime.now(timezone.utc).isoformat()
         temp_dir = settings.STORAGE_DIR / "temp"

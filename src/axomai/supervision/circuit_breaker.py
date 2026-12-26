@@ -4,6 +4,8 @@ Enforces fail-safe containment, agent quarantine, and instant state rollback
 if any agent exhibits anomalous, rogue, or out-of-control behavior.
 """
 
+import hmac
+import os
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Set, Optional
 
@@ -66,7 +68,10 @@ class CircuitBreaker:
 
     def release_quarantine(self, agent_id: str, master_clearance_token: str) -> bool:
         """Only Master Orchestrator with verified clearance can unfreeze an agent."""
-        if master_clearance_token == "SOVEREIGN_MASTER_OVERRIDE":
+        override_token = os.getenv("AXOMAI_OVERRIDE_TOKEN")
+        if not override_token or not master_clearance_token:
+            return False
+        if hmac.compare_digest(master_clearance_token, override_token):
             if agent_id in self.quarantined_agents:
                 self.quarantined_agents.remove(agent_id)
                 return True

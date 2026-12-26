@@ -202,10 +202,28 @@ class ExperimentManager:
         iterations: int = 5
     ) -> Dict[str, Any]:
         """Runs isolated execution over multiple iterations to compute statistical performance."""
-        # Validate AST syntax first
+        # Validate AST syntax and enforce security sandbox
         try:
-            ast.parse(code)
-        except SyntaxError:
+            tree = ast.parse(code)
+            _dangerous_builtins = {
+                "eval", "exec", "compile", "open", "__import__",
+                "globals", "locals", "vars", "getattr", "setattr", "delattr",
+                "__builtins__",
+            }
+            _allowed_modules = {"math", "json", "re", "datetime", "typing"}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+                    raise ValueError(f"Blocked dunder attribute access: {node.attr}")
+                if isinstance(node, ast.Name) and node.id in _dangerous_builtins:
+                    raise ValueError(f"Blocked dangerous builtin: {node.id}")
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.split(".")[0] not in _allowed_modules:
+                            raise ValueError(f"Blocked import of module: {alias.name}")
+                if isinstance(node, ast.ImportFrom):
+                    if node.level != 0 or not node.module or node.module.split(".")[0] not in _allowed_modules:
+                        raise ValueError(f"Blocked import from module: {node.module}")
+        except (SyntaxError, ValueError):
             return {
                 "latencies_ms": [999.0],
                 "mean_latency_ms": 999.0,
@@ -214,9 +232,44 @@ class ExperimentManager:
                 "passed_all_tests": False
             }
 
-        local_scope = {}
+        def _safe_import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
+            if level == 0 and name.split(".")[0] in {"math", "json", "re", "datetime", "typing"}:
+                return __import__(name, globals, locals, fromlist, level)
+            raise ImportError(f"Import of module '{name}' is restricted by sovereign sandbox policy.")
+
+        safe_builtins: Dict[str, Any] = {
+            "__import__": _safe_import,
+            "range": range,
+            "len": len,
+            "min": min,
+            "max": max,
+            "sum": sum,
+            "round": round,
+            "abs": abs,
+            "float": float,
+            "int": int,
+            "str": str,
+            "bool": bool,
+            "list": list,
+            "dict": dict,
+            "tuple": tuple,
+            "set": set,
+            "enumerate": enumerate,
+            "zip": zip,
+            "sorted": sorted,
+            "any": any,
+            "all": all,
+            "isinstance": isinstance,
+            "Exception": Exception,
+            "ValueError": ValueError,
+            "TypeError": TypeError,
+            "KeyError": KeyError,
+            "IndexError": IndexError,
+            "ZeroDivisionError": ZeroDivisionError,
+        }
+        local_scope: Dict[str, Any] = {"__builtins__": safe_builtins}
         try:
-            exec(code, {}, local_scope)
+            exec(code, local_scope, local_scope)
             func = local_scope.get(func_name) or local_scope.get("execute")
             if not callable(func):
                 return {"latencies_ms": [999.0], "mean_latency_ms": 999.0, "std_latency_ms": 0.0, "accuracy_pct": 0.0, "passed_all_tests": False}

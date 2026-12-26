@@ -67,6 +67,21 @@ class CapabilityGuard:
         self._tokens[token.token_id] = token
         return token.token_id
 
+    def revoke_token(self, token_id: Optional[str]) -> bool:
+        """Immediately revokes an active capability token and logs the revocation."""
+        if not token_id or token_id not in self._tokens:
+            return False
+        token = self._tokens.pop(token_id)
+        self._log_audit(
+            token_id,
+            token.agent_id,
+            Capability.EXECUTE,
+            "token_revocation",
+            granted=True,
+            reason="TOKEN_REVOKED",
+        )
+        return True
+
     def verify_capability(
         self,
         token_id: Optional[str],

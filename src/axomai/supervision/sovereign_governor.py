@@ -85,8 +85,12 @@ class SovereignGovernor:
         incident_id = f"kill_{uuid.uuid4().hex[:8]}"
 
         if agent_id in self.subordinate_registry:
-            self.subordinate_registry[agent_id]["status"] = "TERMINATED_BY_SOVEREIGN_KILL_SWITCH"
-            self.subordinate_registry[agent_id]["violations_count"] += 1
+            sub = self.subordinate_registry[agent_id]
+            token_id = sub.get("token_id")
+            if token_id:
+                capability_guard.revoke_token(token_id)
+            sub["status"] = "TERMINATED_BY_SOVEREIGN_KILL_SWITCH"
+            sub["violations_count"] += 1
 
         record = {
             "incident_id": incident_id,

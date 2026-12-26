@@ -4,6 +4,7 @@ Empowers AxomAI to write its own Python code, execute sandboxed verification uni
 benchmark accuracy, and register verified tools into Procedural Memory without human intervention.
 """
 
+import ast
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -32,26 +33,59 @@ class AutonomousDeveloper:
         """
         now = datetime.now(timezone.utc).isoformat()
         
-        # 1. Inspect code safety
-        forbidden = ["os.system", "subprocess", "eval(", "shutil.rmtree", "__import__('os')", "socket", "open("]
-        for f in forbidden:
-            if f in code_body:
+        # 1. Inspect code safety via AST validation
+        try:
+            tree = ast.parse(code_body)
+        except SyntaxError as e:
+            return {
+                "status": "REJECTED_UNSAFE_OPERATION",
+                "reason": f"Syntax error in synthesized code: {e}",
+                "skill_name": skill_name
+            }
+
+        dangerous_builtins = {
+            "eval", "exec", "compile", "open", "__import__",
+            "globals", "locals", "vars", "getattr", "setattr", "delattr",
+            "__builtins__",
+        }
+        allowed_modules = {"math", "json", "re", "datetime", "typing"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
                 return {
                     "status": "REJECTED_UNSAFE_OPERATION",
-                    "reason": f"Forbidden instruction '{f}' detected in synthesized code.",
+                    "reason": f"Forbidden dunder attribute '{node.attr}' detected in synthesized code.",
                     "skill_name": skill_name
                 }
+            if isinstance(node, ast.Name) and node.id in dangerous_builtins:
+                return {
+                    "status": "REJECTED_UNSAFE_OPERATION",
+                    "reason": f"Forbidden builtin '{node.id}' detected in synthesized code.",
+                    "skill_name": skill_name
+                }
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in allowed_modules:
+                        return {
+                            "status": "REJECTED_UNSAFE_OPERATION",
+                            "reason": f"Forbidden module import '{alias.name}' detected in synthesized code.",
+                            "skill_name": skill_name
+                        }
+            if isinstance(node, ast.ImportFrom):
+                if node.level != 0 or not node.module or node.module.split(".")[0] not in allowed_modules:
+                    return {
+                        "status": "REJECTED_UNSAFE_OPERATION",
+                        "reason": f"Forbidden module import '{node.module}' detected in synthesized code.",
+                        "skill_name": skill_name
+                    }
 
         # 2. Prepare Sandbox Environment
-        def _safe_import(name, *args, **kwargs):
-            allowed = {"math", "json", "re", "datetime", "typing"}
-            if name in allowed:
-                return __import__(name, *args, **kwargs)
+        def _safe_import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
+            if level == 0 and name.split(".")[0] in allowed_modules:
+                return __import__(name, globals, locals, fromlist, level)
             raise ImportError(f"Import of module '{name}' is restricted by sovereign sandbox policy.")
 
-        safe_builtins = {
+        safe_builtins: Dict[str, Any] = {
             "__import__": _safe_import,
-            "math": __import__("math"),
             "range": range,
             "len": len,
             "min": min,
@@ -62,15 +96,29 @@ class AutonomousDeveloper:
             "float": float,
             "int": int,
             "str": str,
+            "bool": bool,
             "list": list,
             "dict": dict,
-            "isinstance": isinstance
+            "tuple": tuple,
+            "set": set,
+            "enumerate": enumerate,
+            "zip": zip,
+            "sorted": sorted,
+            "any": any,
+            "all": all,
+            "isinstance": isinstance,
+            "Exception": Exception,
+            "ValueError": ValueError,
+            "TypeError": TypeError,
+            "KeyError": KeyError,
+            "IndexError": IndexError,
+            "ZeroDivisionError": ZeroDivisionError,
         }
-        scope = {}
+        scope: Dict[str, Any] = {"__builtins__": safe_builtins}
         
         # 3. Compile and Run Unit Tests
         try:
-            exec(code_body, {"__builtins__": safe_builtins}, scope)
+            exec(code_body, scope, scope)
             if "execute" not in scope or not callable(scope["execute"]):
                 return {
                     "status": "COMPILATION_ERROR",

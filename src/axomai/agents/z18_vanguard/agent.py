@@ -53,13 +53,36 @@ class Z18VanguardAgent:
         # 2. Ingest DOM & Network Telemetry
         crawl_data = web_crawler.crawl_url(url_to_crawl)
         html = crawl_data.get("html", "")
-        
-        # If crawl failed to fetch HTML (e.g. offline dummy URL), generate synthetic baseline for analysis
-        if not html:
-            html = (
-                f"<!DOCTYPE html><html><head><title>Home</title></head>"
-                f"<body><h1>Welcome to our service</h1><p>We provide various solutions.</p></body></html>"
+
+        if not html or not html.strip():
+            crawl_error = crawl_data.get("error") or "Empty HTML response received from target URL"
+            status_code = crawl_data.get("status_code")
+            error_meta = {
+                "type": "meta",
+                "agent": self.name,
+                "task_type": "SEO_AEO_GEO_CRAWL_ERROR",
+                "target_url": url_to_crawl,
+                "status_code": status_code,
+                "error": crawl_error,
+                "tools_used": ["web_crawler"]
+            }
+            yield error_meta
+            error_msg = (
+                f"### ⚠️ Z18 Vanguard: Crawl Failed for `{url_to_crawl}`\n\n"
+                f"**Status Code:** `{status_code if status_code is not None else 'N/A'}`\n"
+                f"**Error:** {crawl_error}\n\n"
+                "Unable to retrieve non-empty HTML from the target URL. "
+                "Please verify that the URL is reachable, publicly accessible, and not blocking automated crawlers."
             )
+            yield {"type": "token", "content": error_msg}
+            yield {
+                "type": "done",
+                "answer": error_msg,
+                "agent": self.name,
+                "role": self.role,
+                "meta": error_meta
+            }
+            return
 
         yield {
             "type": "status",
@@ -175,8 +198,8 @@ class Z18VanguardAgent:
 
         cleaned = normalize_markdown(full_answer)
         yield {
-            "type": "final",
-            "content": cleaned,
+            "type": "done",
+            "answer": cleaned,
             "agent": self.name,
             "role": self.role,
             "meta": meta_event

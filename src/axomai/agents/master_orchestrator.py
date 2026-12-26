@@ -161,7 +161,10 @@ class MasterOrchestrator:
             "5g core", "network slicing", "cyber warfare", "state attribution", "threat actor attribution",
             "volt typhoon", "lazarus group", "apt29", "section 65b"
         ]
-        if any(k in q for k in z15_explicit_keywords) or ("dpdp" in q and "dpdp act" not in q):
+        is_z8_legal_dpdp = "dpdp act" in q or (
+            "dpdp" in q and any(k in q for k in ["contract", "agreement", "nda", "clause", "redline", "statutory compliance"])
+        )
+        if any(k in q for k in z15_explicit_keywords) or ("dpdp" in q and not is_z8_legal_dpdp):
             return {
                 "agent": "z15",
                 "name": "Z15 Sovereign",
@@ -202,7 +205,7 @@ class MasterOrchestrator:
             "perplexity optimization", "ai overviews optimization", "seo score", "aeo score", "geo score"
         ]
         is_seo_query = any(k in q for k in z18_explicit_keywords) or (
-            ("seo" in q or "aeo" in q or "geo" in q or "audit" in q) and
+            (bool(re.search(r'\b(seo|aeo|geo)\b', q)) or "audit" in q) and
             (bool(re.search(r'https?://[^\s]+', query)) or any(ext in q for ext in [".com", ".org", ".in", ".net", ".io", "website", "site"]))
         )
         if is_seo_query:
@@ -210,15 +213,6 @@ class MasterOrchestrator:
                 "agent": "z18",
                 "name": "Z18 Vanguard",
                 "reason": "Autonomous SEO, AEO (Answer Engine) & GEO (Generative AI) comprehensive website audit detected",
-                "confidence": 0.99
-            }
-
-        # Check for Direct Web URL / Live Portal Navigation Intent
-        if re.search(r'https?://[^\s]+', query) or any(k in q for k in ["browse ", "navigate to ", "visit ", "crawl ", "extract tables from ", "website se ", "site se ", "portal se "]):
-            return {
-                "agent": "z2",
-                "name": "Z2 Bravo",
-                "reason": "Direct web URL navigation, portal crawl, and autonomous web document extraction requested",
                 "confidence": 0.99
             }
 
@@ -580,14 +574,13 @@ class MasterOrchestrator:
         z16_explicit_keywords = [
             "geospatial", "satellite", "remote sensing", "ndvi", "ndwi",
             "maritime port", "port of singapore", "rotterdam", "jebel ali", "chokepoint", "shipping lane",
-            "jnpt", "mundra", "paradip", "chittagong", "pandu", "port congestion", "demurrage",
             "sentinel-1", "sar radar", "synthetic aperture radar", "radar backscatter",
             "container count", "oil tank fill", "shadow trigonometry", "maritime ais", "vessel telemetry",
             "evaporative stress", "pre-drought", "drought", "flood risk", "flooding", "river discharge", "glofas",
             "seismic", "earthquake", "air quality", "air-quality", "pm2.5", "smoke haze",
             "wave height", "sea state", "berth safety", "carbon credit", "tco2e", "agronomy window",
             "uav", "drone sortie", "drone survey", "urban heat", "site suitability",
-            "cold-chain spoilage", "parametric insurance", "geojson", "kml", "leaflet", "gis briefing"
+            "parametric insurance", "geojson", "kml", "leaflet", "gis briefing"
         ]
         if any(k in q for k in z16_explicit_keywords) or bool(re.search(r'\b(esi|sar|ais|aqi|gis|uhi)\b', q)):
             return {
@@ -743,6 +736,15 @@ class MasterOrchestrator:
                 "name": "Z4 Nexus (Polyglot Code Engine)",
                 "reason": "Autonomous polyglot software engineering, code generation, debugging, or system architecture detected",
                 "confidence": 0.98
+            }
+
+        # Check for Direct Web URL / Live Portal Navigation Intent (after Z4 code-intent checks)
+        if re.search(r'https?://[^\s]+', query) or any(k in q for k in ["browse ", "navigate to ", "visit ", "crawl ", "extract tables from ", "website se ", "site se ", "portal se "]):
+            return {
+                "agent": "z2",
+                "name": "Z2 Bravo",
+                "reason": "Direct web URL navigation, portal crawl, and autonomous web document extraction requested",
+                "confidence": 0.99
             }
 
         # Check for Z3 Echo Intent (Relational SQL, Forecasting, What-If, Root Cause, Anomaly, Mutations)
@@ -1190,7 +1192,7 @@ class MasterOrchestrator:
                         d = db.query(Document).filter(Document.id == doc_uuid).first()
                         if d and Path(d.file_path).exists() and d.file_path not in multi_file_paths:
                             multi_file_paths.append(d.file_path)
-                    except ValueError:
+                    except (ValueError, TypeError):
                         continue
 
         # Check if single active file exists in DB
@@ -1206,7 +1208,7 @@ class MasterOrchestrator:
                         resolved_file_path = doc.file_path
                         if doc.file_path not in multi_file_paths:
                             multi_file_paths.append(doc.file_path)
-            except ValueError:
+            except (ValueError, TypeError):
                 pass
 
         # 1. Determine Agent (Manual Override or Autonomous Routing)

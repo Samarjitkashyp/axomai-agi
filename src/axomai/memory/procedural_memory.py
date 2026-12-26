@@ -7,6 +7,7 @@ invented by AxomAI agents, making them permanently available across the fleet.
 import ast
 import sqlite3
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Callable
@@ -19,36 +20,39 @@ class ProceduralMemory:
         self.db_path = db_path or (settings.STORAGE_DIR / "cognitive_memory.db")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._runtime_cache: Dict[str, Callable] = {}
+        self._lock = threading.RLock()
         self._init_db()
 
-    def _get_connection(self):
-        conn = sqlite3.connect(str(self.db_path))
+    def _get_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
         return conn
 
-    def _init_db(self):
-        with self._get_connection() as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS procedural_skills (
-                    skill_id TEXT PRIMARY KEY,
-                    skill_name TEXT NOT NULL UNIQUE,
-                    category TEXT NOT NULL,
-                    description TEXT NOT NULL,
-                    code_snippet TEXT NOT NULL,
-                    input_schema TEXT NOT NULL,
-                    output_schema TEXT NOT NULL,
-                    success_count INTEGER NOT NULL DEFAULT 0,
-                    failure_count INTEGER NOT NULL DEFAULT 0,
-                    is_verified INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    last_used_at TEXT
-                )
-            """)
-            conn.commit()
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM procedural_skills")
-            if cursor.fetchone()[0] == 0:
-                self._seed_default_skills(conn)
+    def _init_db(self) -> None:
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS procedural_skills (
+                        skill_id TEXT PRIMARY KEY,
+                        skill_name TEXT NOT NULL UNIQUE,
+                        category TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        code_snippet TEXT NOT NULL,
+                        input_schema TEXT NOT NULL,
+                        output_schema TEXT NOT NULL,
+                        success_count INTEGER NOT NULL DEFAULT 0,
+                        failure_count INTEGER NOT NULL DEFAULT 0,
+                        is_verified INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL,
+                        last_used_at TEXT
+                    )
+                """)
+                conn.commit()
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM procedural_skills")
+                if cursor.fetchone()[0] == 0:
+                    self._seed_default_skills(conn)
 
     def _seed_default_skills(self, conn):
         now = datetime.now(timezone.utc).isoformat()
@@ -83,10 +87,11 @@ class ProceduralMemory:
 
     def clear_all_skills(self) -> None:
         """Purges all stored procedural skills to allow clean dynamic operation."""
-        self._runtime_cache.clear()
-        with self._get_connection() as conn:
-            conn.execute("DELETE FROM procedural_skills")
-            conn.commit()
+        with self._lock:
+            self._runtime_cache.clear()
+            with self._get_connection() as conn:
+                conn.execute("DELETE FROM procedural_skills")
+                conn.commit()
 
     def register_skill(
         self,
@@ -102,35 +107,36 @@ class ProceduralMemory:
         skill_id = f"skill_{skill_name.lower().replace(' ', '_')}"
         now = datetime.now(timezone.utc).isoformat()
 
-        with self._get_connection() as conn:
-            conn.execute("""
-                INSERT INTO procedural_skills 
-                (skill_id, skill_name, category, description, code_snippet, input_schema, output_schema, success_count, failure_count, is_verified, created_at, last_used_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
-                ON CONFLICT(skill_name) DO UPDATE SET
-                    code_snippet = excluded.code_snippet,
-                    description = excluded.description,
-                    input_schema = excluded.input_schema,
-                    output_schema = excluded.output_schema,
-                    is_verified = excluded.is_verified,
-                    last_used_at = excluded.last_used_at
-            """, (
-                skill_id,
-                skill_name,
-                category,
-                description,
-                code_snippet,
-                json.dumps(input_schema),
-                json.dumps(output_schema),
-                1 if is_verified else 0,
-                now,
-                now
-            ))
-            conn.commit()
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute("""
+                    INSERT INTO procedural_skills 
+                    (skill_id, skill_name, category, description, code_snippet, input_schema, output_schema, success_count, failure_count, is_verified, created_at, last_used_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
+                    ON CONFLICT(skill_name) DO UPDATE SET
+                        code_snippet = excluded.code_snippet,
+                        description = excluded.description,
+                        input_schema = excluded.input_schema,
+                        output_schema = excluded.output_schema,
+                        is_verified = excluded.is_verified,
+                        last_used_at = excluded.last_used_at
+                """, (
+                    skill_id,
+                    skill_name,
+                    category,
+                    description,
+                    code_snippet,
+                    json.dumps(input_schema),
+                    json.dumps(output_schema),
+                    1 if is_verified else 0,
+                    now,
+                    now
+                ))
+                conn.commit()
 
-        # Invalidate cache
-        if skill_id in self._runtime_cache:
-            del self._runtime_cache[skill_id]
+            # Invalidate cache
+            if skill_id in self._runtime_cache:
+                del self._runtime_cache[skill_id]
 
         return {
             "skill_id": skill_id,
@@ -203,22 +209,23 @@ class ProceduralMemory:
             self._record_telemetry(row["skill_id"], success=False)
             return {"error": str(e), "success": False}
 
-    def _record_telemetry(self, skill_id: str, success: bool):
+    def _record_telemetry(self, skill_id: str, success: bool) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        with self._get_connection() as conn:
-            if success:
-                conn.execute("""
-                    UPDATE procedural_skills 
-                    SET success_count = success_count + 1, last_used_at = ? 
-                    WHERE skill_id = ?
-                """, (now, skill_id))
-            else:
-                conn.execute("""
-                    UPDATE procedural_skills 
-                    SET failure_count = failure_count + 1, last_used_at = ? 
-                    WHERE skill_id = ?
-                """, (now, skill_id))
-            conn.commit()
+        with self._lock:
+            with self._get_connection() as conn:
+                if success:
+                    conn.execute("""
+                        UPDATE procedural_skills 
+                        SET success_count = success_count + 1, last_used_at = ? 
+                        WHERE skill_id = ?
+                    """, (now, skill_id))
+                else:
+                    conn.execute("""
+                        UPDATE procedural_skills 
+                        SET failure_count = failure_count + 1, last_used_at = ? 
+                        WHERE skill_id = ?
+                    """, (now, skill_id))
+                conn.commit()
 
     def list_skills(self) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:

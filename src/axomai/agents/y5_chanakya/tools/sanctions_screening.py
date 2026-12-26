@@ -28,7 +28,23 @@ class SanctionsScreeningEngine:
         Screens entity name and transaction against global sanctions lists.
         """
         entity_key = entity_name.lower().replace(" ", "_").replace("-", "_")
-        match = self.designated_entities.get(entity_key, {"list": "NONE", "reason": "No match found in SDN or consolidated sanction records", "risk_tier": "PASSED_CLEAN"})
+        match = self.designated_entities.get(entity_key)
+
+        if match is None:
+            return {
+                "screened_entity": entity_name,
+                "origin_country": country_origin,
+                "transaction_value_usd": transaction_value_usd,
+                "ofac_sdn_status": "UNVERIFIED_REQUIRES_MANUAL_CHECK",
+                "sanction_jurisdictions_matched": "NONE_LOCAL_UNVERIFIED",
+                "risk_analysis": "Entity not found in local watchlist; live OFAC/EU/UN sanctions verification required before settlement",
+                "secondary_sanctions_risk": "UNVERIFIED_MANUAL_SCREENING_REQUIRED",
+                "statutory_clearing_verdict": "HOLD_FOR_MANUAL_COMPLIANCE_REVIEW",
+                "statutory_mandate": (
+                    "Entity absent from local watchlist. Perform live OFAC SDN, EU Consolidated, and UNSC screening "
+                    "per RBI Master Directions on Know Your Customer (KYC) and FATF Recommendation 6 before clearing settlement."
+                ),
+            }
 
         is_flagged = match["risk_tier"] == "CRITICAL_BLOCKED"
 

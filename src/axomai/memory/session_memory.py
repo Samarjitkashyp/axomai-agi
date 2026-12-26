@@ -9,8 +9,10 @@ Solves the context amnesia problem across multi-turn sessions:
    while safely archiving the entire conversation summary into permanent episodic memory.
 """
 
+from collections import OrderedDict
 import json
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,10 +47,27 @@ class SessionHistory(BaseModel):
 class SessionConversationMemory:
     """Manages long-context conversational memory up to 100,000 tokens."""
 
-    def __init__(self):
+    def __init__(self, max_cached_sessions: int = 128):
         self.sessions_dir = settings.STORAGE_DIR / "session_conversations"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        self._cache: Dict[str, SessionHistory] = {}
+        self._cache: OrderedDict[str, SessionHistory] = OrderedDict()
+        self._max_cached_sessions = max(1, max_cached_sessions)
+        self._lock = threading.Lock()
+
+    def _cache_get(self, safe_id: str) -> Optional[SessionHistory]:
+        with self._lock:
+            session = self._cache.get(safe_id)
+            if session is not None:
+                self._cache.move_to_end(safe_id)
+            return session
+
+    def _cache_put(self, safe_id: str, session: SessionHistory) -> None:
+        with self._lock:
+            if safe_id in self._cache:
+                self._cache.move_to_end(safe_id)
+            self._cache[safe_id] = session
+            while len(self._cache) > self._max_cached_sessions:
+                self._cache.popitem(last=False)
 
     def _sanitize_session_id(self, session_id: str) -> str:
         """Sanitizes session_id to prevent path traversal outside sessions_dir."""
@@ -73,8 +92,9 @@ class SessionConversationMemory:
     def get_session(self, session_id: str) -> Optional[SessionHistory]:
         """Retrieves session if exists, else None."""
         safe_id = self._sanitize_session_id(session_id)
-        if safe_id in self._cache:
-            return self._cache[safe_id]
+        cached = self._cache_get(safe_id)
+        if cached is not None:
+            return cached
         file_path = self._session_file_path(safe_id)
         if file_path.exists():
             return self.get_or_create_session(safe_id)
@@ -83,8 +103,9 @@ class SessionConversationMemory:
     def get_or_create_session(self, session_id: str) -> SessionHistory:
         """Retrieves session from cache or loads from disk."""
         safe_id = self._sanitize_session_id(session_id)
-        if safe_id in self._cache:
-            return self._cache[safe_id]
+        cached = self._cache_get(safe_id)
+        if cached is not None:
+            return cached
 
         file_path = self._session_file_path(safe_id)
         if file_path.exists():
@@ -92,13 +113,13 @@ class SessionConversationMemory:
                 with open(file_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     session = SessionHistory(**data)
-                    self._cache[safe_id] = session
+                    self._cache_put(safe_id, session)
                     return session
             except Exception:
                 pass
 
         session = SessionHistory(session_id=safe_id)
-        self._cache[safe_id] = session
+        self._cache_put(safe_id, session)
         return session
 
     def record_turn(
@@ -128,7 +149,7 @@ class SessionConversationMemory:
 
         # Update working memory tier as well
         try:
-            working_memory.push_turn(role=role, content=content, agent_id=agent_name)
+            working_memory.push_turn(role=role, content=content, agent_id=agent_name, session_id=session_id)
         except Exception:
             pass
 

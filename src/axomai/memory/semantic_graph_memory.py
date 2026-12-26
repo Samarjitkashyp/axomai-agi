@@ -8,6 +8,7 @@ autonomous triple extraction from raw dialogue, and multi-hop relational pathfin
 import sqlite3
 import json
 import re
+import threading
 from enum import Enum
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,65 +47,68 @@ class SemanticGraphMemory:
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = db_path or (settings.STORAGE_DIR / "cognitive_memory.db")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._init_db()
 
-    def _get_connection(self):
-        conn = sqlite3.connect(str(self.db_path))
+    def _get_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
         return conn
 
-    def _init_db(self):
-        with self._get_connection() as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS semantic_entities (
-                    entity_id TEXT PRIMARY KEY,
-                    entity_name TEXT NOT NULL UNIQUE,
-                    entity_type TEXT NOT NULL,
-                    attributes_json TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-            """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS semantic_triples (
-                    triple_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    subject_name TEXT NOT NULL,
-                    predicate TEXT NOT NULL,
-                    object_name TEXT NOT NULL,
-                    confidence REAL NOT NULL DEFAULT 1.0,
-                    source_ref TEXT,
-                    verified INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    valid_from TEXT,
-                    valid_to TEXT,
-                    session_origin TEXT,
-                    epistemic_status TEXT NOT NULL DEFAULT 'ACTIVE'
-                )
-            """)
-            conn.commit()
+    def _init_db(self) -> None:
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS semantic_entities (
+                        entity_id TEXT PRIMARY KEY,
+                        entity_name TEXT NOT NULL UNIQUE,
+                        entity_type TEXT NOT NULL,
+                        attributes_json TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS semantic_triples (
+                        triple_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        subject_name TEXT NOT NULL,
+                        predicate TEXT NOT NULL,
+                        object_name TEXT NOT NULL,
+                        confidence REAL NOT NULL DEFAULT 1.0,
+                        source_ref TEXT,
+                        verified INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL,
+                        valid_from TEXT,
+                        valid_to TEXT,
+                        session_origin TEXT,
+                        epistemic_status TEXT NOT NULL DEFAULT 'ACTIVE'
+                    )
+                """)
+                conn.commit()
 
-            # Schema Migration for existing DBs
-            cursor = conn.cursor()
-            cursor.execute("PRAGMA table_info(semantic_triples)")
-            existing_cols = {row["name"] for row in cursor.fetchall()}
+                # Schema Migration for existing DBs
+                cursor = conn.cursor()
+                cursor.execute("PRAGMA table_info(semantic_triples)")
+                existing_cols = {row["name"] for row in cursor.fetchall()}
 
-            if "valid_from" not in existing_cols:
-                conn.execute("ALTER TABLE semantic_triples ADD COLUMN valid_from TEXT DEFAULT NULL")
-            if "valid_to" not in existing_cols:
-                conn.execute("ALTER TABLE semantic_triples ADD COLUMN valid_to TEXT DEFAULT NULL")
-            if "session_origin" not in existing_cols:
-                conn.execute("ALTER TABLE semantic_triples ADD COLUMN session_origin TEXT DEFAULT NULL")
-            if "epistemic_status" not in existing_cols:
-                conn.execute("ALTER TABLE semantic_triples ADD COLUMN epistemic_status TEXT DEFAULT 'ACTIVE'")
+                if "valid_from" not in existing_cols:
+                    conn.execute("ALTER TABLE semantic_triples ADD COLUMN valid_from TEXT DEFAULT NULL")
+                if "valid_to" not in existing_cols:
+                    conn.execute("ALTER TABLE semantic_triples ADD COLUMN valid_to TEXT DEFAULT NULL")
+                if "session_origin" not in existing_cols:
+                    conn.execute("ALTER TABLE semantic_triples ADD COLUMN session_origin TEXT DEFAULT NULL")
+                if "epistemic_status" not in existing_cols:
+                    conn.execute("ALTER TABLE semantic_triples ADD COLUMN epistemic_status TEXT DEFAULT 'ACTIVE'")
 
-            # Backfill valid_from for legacy rows
-            conn.execute("UPDATE semantic_triples SET valid_from = created_at WHERE valid_from IS NULL")
-            conn.commit()
+                # Backfill valid_from for legacy rows
+                conn.execute("UPDATE semantic_triples SET valid_from = created_at WHERE valid_from IS NULL")
+                conn.commit()
 
-            # Seed default high-value graph if empty
-            cursor.execute("SELECT COUNT(*) FROM semantic_entities")
-            if cursor.fetchone()[0] == 0:
-                self._seed_default_graph(conn)
+                # Seed default high-value graph if empty
+                cursor.execute("SELECT COUNT(*) FROM semantic_entities")
+                if cursor.fetchone()[0] == 0:
+                    self._seed_default_graph(conn)
 
     def _seed_default_graph(self, conn):
         now = datetime.now(timezone.utc).isoformat()
@@ -136,25 +140,27 @@ class SemanticGraphMemory:
 
     def clear_all_memory(self) -> None:
         """Purges all entities and triples to allow clean dynamic operation."""
-        with self._get_connection() as conn:
-            conn.execute("DELETE FROM semantic_triples")
-            conn.execute("DELETE FROM semantic_entities")
-            conn.commit()
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute("DELETE FROM semantic_triples")
+                conn.execute("DELETE FROM semantic_entities")
+                conn.commit()
 
     def add_entity(self, name: str, entity_type: str = "UNKNOWN_CONCEPT", attributes: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         clean_name = name.strip()
         entity_id = f"ent_{abs(hash(clean_name.lower())) % 1000000:06d}"
-        with self._get_connection() as conn:
-            conn.execute("""
-                INSERT INTO semantic_entities (entity_id, entity_name, entity_type, attributes_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(entity_name) DO UPDATE SET
-                    entity_type = CASE WHEN excluded.entity_type != 'UNKNOWN_CONCEPT' THEN excluded.entity_type ELSE semantic_entities.entity_type END,
-                    attributes_json = excluded.attributes_json,
-                    updated_at = excluded.updated_at
-            """, (entity_id, clean_name, entity_type, json.dumps(attributes or {}), now, now))
-            conn.commit()
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute("""
+                    INSERT INTO semantic_entities (entity_id, entity_name, entity_type, attributes_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(entity_name) DO UPDATE SET
+                        entity_type = CASE WHEN excluded.entity_type != 'UNKNOWN_CONCEPT' THEN excluded.entity_type ELSE semantic_entities.entity_type END,
+                        attributes_json = excluded.attributes_json,
+                        updated_at = excluded.updated_at
+                """, (entity_id, clean_name, entity_type, json.dumps(attributes or {}), now, now))
+                conn.commit()
         return {"entity_id": entity_id, "name": clean_name, "type": entity_type}
 
     def add_temporal_fact(
@@ -181,73 +187,74 @@ class SemanticGraphMemory:
         norm_obj = obj.strip()
         is_verified = verified if verified is not None else (1 if epistemic_status in ["ACTIVE", "CORROBORATED", "VERIFIED"] else 0)
 
-        # Ensure entities exist
-        self.add_entity(norm_subj, "UNKNOWN_CONCEPT")
-        self.add_entity(norm_obj, "UNKNOWN_CONCEPT")
+        with self._lock:
+            # Ensure entities exist
+            self.add_entity(norm_subj, "UNKNOWN_CONCEPT")
+            self.add_entity(norm_obj, "UNKNOWN_CONCEPT")
 
-        superseded_count = 0
-        with self._get_connection() as conn:
-            # Contradiction Resolution: If predicate is exclusive, supersede existing active triples with different object
-            if norm_pred in FUNCTIONAL_EXCLUSIVE_PREDICATES:
+            superseded_count = 0
+            with self._get_connection() as conn:
+                # Contradiction Resolution: If predicate is exclusive, supersede existing active triples with different object
+                if norm_pred in FUNCTIONAL_EXCLUSIVE_PREDICATES:
+                    cursor = conn.cursor()
+                    cursor.execute("""
+                        SELECT triple_id, object_name FROM semantic_triples 
+                        WHERE LOWER(subject_name) = LOWER(?) 
+                          AND predicate = ? 
+                          AND epistemic_status IN ('ACTIVE', 'CORROBORATED', 'VERIFIED')
+                          AND LOWER(object_name) != LOWER(?)
+                    """, (norm_subj, norm_pred, norm_obj))
+                    old_rows = cursor.fetchall()
+                    for old in old_rows:
+                        conn.execute("""
+                            UPDATE semantic_triples 
+                            SET valid_to = ?, epistemic_status = 'SUPERSEDED'
+                            WHERE triple_id = ?
+                        """, (now, old["triple_id"]))
+                        superseded_count += 1
+
+                # Check if this exact triple already exists (active or prior)
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT triple_id, object_name FROM semantic_triples 
+                    SELECT triple_id, confidence, source_ref, epistemic_status FROM semantic_triples 
                     WHERE LOWER(subject_name) = LOWER(?) 
                       AND predicate = ? 
-                      AND epistemic_status IN ('ACTIVE', 'CORROBORATED', 'VERIFIED')
-                      AND LOWER(object_name) != LOWER(?)
+                      AND LOWER(object_name) = LOWER(?)
                 """, (norm_subj, norm_pred, norm_obj))
-                old_rows = cursor.fetchall()
-                for old in old_rows:
+                existing = cursor.fetchone()
+
+                if existing:
+                    # Reactivate or corroborate existing fact
+                    old_status = existing["epistemic_status"]
+                    new_status = old_status
+                    if old_status in ["SUPERSEDED", "REFUTED"]:
+                        new_status = "ACTIVE"
+                    elif old_status in ["EXTRACTED", "SOURCE_REPORTED"] and source_ref != existing["source_ref"]:
+                        new_status = "CORROBORATED"
+                        is_verified = 1
+
                     conn.execute("""
                         UPDATE semantic_triples 
-                        SET valid_to = ?, epistemic_status = 'SUPERSEDED'
+                        SET confidence = MIN(0.99, MAX(confidence, ?) + 0.05), 
+                            source_ref = source_ref || ' | ' || ?, 
+                            session_origin = COALESCE(session_origin, ?),
+                            valid_from = ?,
+                            valid_to = NULL,
+                            epistemic_status = ?,
+                            verified = ?
                         WHERE triple_id = ?
-                    """, (now, old["triple_id"]))
-                    superseded_count += 1
+                    """, (float(confidence), source_ref, session_id, v_from, new_status, is_verified, existing["triple_id"]))
+                    triple_id = existing["triple_id"]
+                    epistemic_status = new_status
+                else:
+                    cursor.execute("""
+                        INSERT INTO semantic_triples 
+                        (subject_name, predicate, object_name, confidence, source_ref, verified, created_at, valid_from, valid_to, session_origin, epistemic_status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                    """, (norm_subj, norm_pred, norm_obj, float(confidence), source_ref, is_verified, now, v_from, session_id, epistemic_status))
+                    triple_id = cursor.lastrowid
 
-            # Check if this exact triple already exists (active or prior)
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT triple_id, confidence, source_ref, epistemic_status FROM semantic_triples 
-                WHERE LOWER(subject_name) = LOWER(?) 
-                  AND predicate = ? 
-                  AND LOWER(object_name) = LOWER(?)
-            """, (norm_subj, norm_pred, norm_obj))
-            existing = cursor.fetchone()
-
-            if existing:
-                # Reactivate or corroborate existing fact
-                old_status = existing["epistemic_status"]
-                new_status = old_status
-                if old_status in ["SUPERSEDED", "REFUTED"]:
-                    new_status = "ACTIVE"
-                elif old_status in ["EXTRACTED", "SOURCE_REPORTED"] and source_ref != existing["source_ref"]:
-                    new_status = "CORROBORATED"
-                    is_verified = 1
-
-                conn.execute("""
-                    UPDATE semantic_triples 
-                    SET confidence = MIN(0.99, MAX(confidence, ?) + 0.05), 
-                        source_ref = source_ref || ' | ' || ?, 
-                        session_origin = COALESCE(session_origin, ?),
-                        valid_from = ?,
-                        valid_to = NULL,
-                        epistemic_status = ?,
-                        verified = ?
-                    WHERE triple_id = ?
-                """, (float(confidence), source_ref, session_id, v_from, new_status, is_verified, existing["triple_id"]))
-                triple_id = existing["triple_id"]
-                epistemic_status = new_status
-            else:
-                cursor.execute("""
-                    INSERT INTO semantic_triples 
-                    (subject_name, predicate, object_name, confidence, source_ref, verified, created_at, valid_from, valid_to, session_origin, epistemic_status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-                """, (norm_subj, norm_pred, norm_obj, float(confidence), source_ref, is_verified, now, v_from, session_id, epistemic_status))
-                triple_id = cursor.lastrowid
-
-            conn.commit()
+                conn.commit()
 
         return {
             "triple_id": triple_id,

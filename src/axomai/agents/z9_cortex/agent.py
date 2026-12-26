@@ -4,6 +4,7 @@ Manages persistent episodic memory, entity-relationship graphs (NetworkX),
 and detects strategic contradictions with historical corporate policy.
 """
 
+import re
 from typing import Dict, Any, Generator, Optional
 from axomai.core.llm import llm_brain
 from axomai.agents.z9_cortex.tools.knowledge_graph import knowledge_graph
@@ -34,15 +35,17 @@ class Z9CortexAgent:
             }
             cleaned_fact = query
             for prefix in ["remember that", "store in memory", "remember this", "save note that"]:
-                cleaned_fact = cleaned_fact.replace(prefix, "").strip()
+                cleaned_fact = re.sub(rf"(?i)\b{re.escape(prefix)}\b\s*:?\s*", "", cleaned_fact).strip()
 
             new_mem = memory_store.store_memory(cleaned_fact, category="Executive Decision")
+            added_edges = knowledge_graph.add_memory_fact(cleaned_fact, category=new_mem["category"])
             meta_event = {
                 "type": "meta",
                 "agent": self.name,
                 "task_type": "MEMORY_STORED",
                 "new_memory": new_mem,
-                "tools_used": ["memory_store"]
+                "graph_edges_added": added_edges,
+                "tools_used": ["memory_store", "knowledge_graph"]
             }
             yield meta_event
 

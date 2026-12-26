@@ -89,5 +89,32 @@ class KnowledgeGraphEngine:
             "total_graph_edges": self.graph.number_of_edges()
         }
 
+    def add_memory_fact(self, fact: str, category: str = "Executive Decision") -> List[Dict[str, str]]:
+        """Extracts entities/relations from a stored memory fact and persists them to the graph."""
+        import re
+
+        cleaned = fact.strip().rstrip(".")
+        added_edges: List[Dict[str, str]] = []
+
+        # Attempt structured split on common policy/relational verbs
+        rel_match = re.search(
+            r"^(.+?)\s+(requires?|must\s+not|must|should\s+not|should|exceeds?|above|below|under|capped\s+at|limited\s+to|governs?|governed\s+by|competes\s+with|is|are)\s+(.+)$",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if rel_match:
+            src = rel_match.group(1).strip()[:80]
+            rel = re.sub(r"\s+", "_", rel_match.group(2).strip().upper())
+            tgt = rel_match.group(3).strip()[:80]
+            self.graph.add_edge(src, tgt, relation=rel)
+            added_edges.append({"source": src, "relation": rel, "target": tgt})
+        else:
+            fact_node = cleaned[:80]
+            self.graph.add_edge(category, fact_node, relation="RECORDS_DIRECTIVE")
+            added_edges.append({"source": category, "relation": "RECORDS_DIRECTIVE", "target": fact_node})
+
+        self._save_graph()
+        return added_edges
+
 knowledge_graph = KnowledgeGraphEngine()
 

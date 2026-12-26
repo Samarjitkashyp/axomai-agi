@@ -5,15 +5,164 @@ HS Code customs duties, UCP 600 Letter of Credit audits, EU CBAM carbon tariffs,
 """
 
 import re
-from typing import Dict, Any, Generator, Optional, List
+from typing import Dict, Any, Generator, Optional, List, Tuple
 
 from axomai.core.llm import llm_brain
-from axomai.agents.z14_horizon.tools.fx_engine import fx_engine
+from axomai.agents.z14_horizon.tools.fx_engine import fx_engine, FX_USD_RATES
 from axomai.agents.z14_horizon.tools.customs_tariff_engine import customs_tariff_engine
 from axomai.agents.z14_horizon.tools.fx_options import fx_options_engine
 from axomai.agents.z14_horizon.tools.swift_lc_auditor import swift_lc_auditor
 from axomai.agents.z14_horizon.tools.cbam_engine import cbam_engine
 from axomai.agents.z14_horizon.tools.freight_demurrage_engine import freight_demurrage_engine
+
+_CURRENCY_SYMBOLS: Dict[str, str] = {
+    "USD": "$",
+    "INR": "₹",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+    "CNY": "¥",
+    "AED": "AED ",
+    "SGD": "S$",
+}
+
+_CURRENCY_ALIASES: Dict[str, str] = {
+    "dollar": "USD", "dollars": "USD", "usd": "USD",
+    "rupee": "INR", "rupees": "INR", "inr": "INR",
+    "euro": "EUR", "euros": "EUR", "eur": "EUR",
+    "pound": "GBP", "pounds": "GBP", "gbp": "GBP",
+    "dirham": "AED", "dirhams": "AED", "aed": "AED",
+    "sgd": "SGD", "yen": "JPY", "jpy": "JPY",
+    "yuan": "CNY", "rmb": "CNY", "cny": "CNY",
+}
+
+_COUNTRY_ALIASES: Dict[str, str] = {
+    "united states": "United States", "usa": "United States", "us": "United States",
+    "germany": "Germany", "united kingdom": "United Kingdom", "uk": "United Kingdom",
+    "uae": "United Arab Emirates", "dubai": "United Arab Emirates",
+    "japan": "Japan", "singapore": "Singapore", "china": "China",
+    "australia": "Australia", "netherlands": "Netherlands", "rotterdam": "Netherlands",
+    "france": "France", "canada": "Canada", "vietnam": "Vietnam",
+    "european union": "European Union", "eu": "European Union",
+}
+
+
+def _parse_trade_parameters(query: str) -> Dict[str, Any]:
+    """Parses notional, currency pair, hs_code, country, sector, and corridor from query."""
+    q_lower = query.lower()
+
+    # 1. Currency pair (defaults to USD -> INR only when omitted)
+    base_curr, quote_curr = "USD", "INR"
+    pair_match = re.search(
+        r"\b(USD|INR|EUR|GBP|AED|SGD|JPY|CNY)\s*(?:/|->|to|-)\s*(USD|INR|EUR|GBP|AED|SGD|JPY|CNY)\b",
+        query,
+        flags=re.IGNORECASE,
+    )
+    if pair_match:
+        base_curr = pair_match.group(1).upper()
+        quote_curr = pair_match.group(2).upper()
+    else:
+        concat_match = re.search(
+            r"\b(USDINR|EURINR|GBPINR|JPYINR|EURUSD|GBPUSD|USDJPY|USDCNY|SGDINR|AEDINR)\b",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if concat_match:
+            code = concat_match.group(1).upper()
+            base_curr, quote_curr = code[:3], code[3:]
+        else:
+            found_currs: List[str] = []
+            for token in re.findall(r"[a-zA-Z]+", q_lower):
+                mapped = _CURRENCY_ALIASES.get(token)
+                if mapped and mapped in FX_USD_RATES and mapped not in found_currs:
+                    found_currs.append(mapped)
+            if len(found_currs) >= 2:
+                base_curr, quote_curr = found_currs[0], found_currs[1]
+            elif len(found_currs) == 1:
+                base_curr = found_currs[0]
+                quote_curr = "USD" if base_curr == "INR" else "INR"
+
+    # 2. Notional amount (defaults to 100000.0 only when omitted)
+    notional = 100000.0
+    notional_patterns = [
+        r"(?:notional|amount|value|shipment|invoice|exposure)\s*(?:of|is|:|at|=)?\s*(?:\$|usd|€|eur|£|gbp|₹|rs\.?|inr|aed|sgd|jpy|cny)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|m|mn|million|lakh|lakhs|cr|crore)?\b",
+        r"(?:\$|€|£|₹)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|m|mn|million|lakh|lakhs|cr|crore)?\b",
+        r"\b(?:usd|eur|gbp|inr|aed|sgd|jpy|cny)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|m|mn|million|lakh|lakhs|cr|crore)?\b",
+        r"\b(\d[\d,]*(?:\.\d+)?)\s*(k|m|mn|million|lakh|lakhs|cr|crore)?\s*(?:usd|eur|gbp|inr|aed|sgd|jpy|cny|dollars?|euros?|pounds?)\b",
+    ]
+    multipliers = {
+        "k": 1e3, "m": 1e6, "mn": 1e6, "million": 1e6,
+        "lakh": 1e5, "lakhs": 1e5, "cr": 1e7, "crore": 1e7,
+    }
+    for pat in notional_patterns:
+        n_match = re.search(pat, q_lower)
+        if n_match:
+            val = float(n_match.group(1).replace(",", ""))
+            mult = multipliers.get((n_match.group(2) or "").lower(), 1.0)
+            if val > 0:
+                notional = val * mult
+                break
+
+    # 3. HS Code (defaults to "8471" only when omitted)
+    hs_code = "8471"
+    hs_match = re.search(r"\bhs\s*(?:code)?\s*[:#-]?\s*(\d{4,8})\b", q_lower)
+    if hs_match:
+        hs_code = hs_match.group(1)[:4]
+    elif any(k in q_lower for k in ["0902", "tea", "ctc", "orthodox"]):
+        hs_code = "0902"
+    elif any(k in q_lower for k in ["6204", "silk", "handloom", "garment", "apparel", "textile"]):
+        hs_code = "6204"
+
+    # 4. Trade partner country (defaults to "United States" only when omitted)
+    country = "United States"
+    for alias, canonical in _COUNTRY_ALIASES.items():
+        if re.search(rf"\b{re.escape(alias)}\b", q_lower):
+            country = canonical
+            break
+
+    # 5. CBAM Sector (defaults to "tea_agri" only when omitted)
+    sector = "tea_agri"
+    if any(k in q_lower for k in ["steel", "iron"]):
+        sector = "iron_steel"
+    elif any(k in q_lower for k in ["aluminum", "aluminium"]):
+        sector = "aluminum"
+    elif any(k in q_lower for k in ["fertilizer", "fertiliser", "urea", "ammonia"]):
+        sector = "fertilizers"
+    elif any(k in q_lower for k in ["cement", "clinker"]):
+        sector = "cement"
+    elif "hydrogen" in q_lower:
+        sector = "hydrogen"
+
+    # 6. Freight corridor (defaults to "kolkata_to_rotterdam" only when omitted)
+    corridor = "kolkata_to_rotterdam"
+    corridor_match = re.search(r"\b([a-z]+(?:_[a-z]+)*)_to_([a-z]+(?:_[a-z]+)*)\b", q_lower)
+    if corridor_match:
+        corridor = corridor_match.group(0)
+    elif any(k in q_lower for k in ["jebel ali", "dubai", "uae"]):
+        corridor = "kolkata_to_jebel_ali"
+    elif "singapore" in q_lower:
+        corridor = "kolkata_to_singapore"
+    elif any(k in q_lower for k in ["los angeles", "united states", "usa"]) and not any(k in q_lower for k in ["rotterdam", "eu", "europe"]):
+        corridor = "kolkata_to_los_angeles"
+    elif any(k in q_lower for k in ["nhava sheva", "mumbai"]) and any(k in q_lower for k in ["rotterdam", "eu", "europe"]):
+        corridor = "nhava_sheva_to_rotterdam"
+    else:
+        route_phrase = re.search(r"\bfrom\s+([a-zA-Z\s]{3,20}?)\s+to\s+([a-zA-Z\s]{3,20}?)(?:\s+(?:with|for|at|by|on)|[,.?!]|$)", query, flags=re.IGNORECASE)
+        if route_phrase:
+            orig = re.sub(r"\s+", "_", route_phrase.group(1).strip().lower())
+            dest = re.sub(r"\s+", "_", route_phrase.group(2).strip().lower())
+            corridor = f"{orig}_to_{dest}"
+
+    return {
+        "notional": notional,
+        "base_currency": base_curr,
+        "quote_currency": quote_curr,
+        "pair": f"{base_curr}{quote_curr}",
+        "hs_code": hs_code,
+        "country": country,
+        "sector": sector,
+        "corridor": corridor,
+    }
 
 def normalize_markdown(text: str) -> str:
     """Ensures headings, tables, and lists always have clean double newlines."""
@@ -45,33 +194,50 @@ class Z14HorizonAgent:
             "message": "🌐 Z14 Horizon: Computing FX forward/options collars, UCP 600 LC audit, CBAM carbon tax & freight..."
         }
 
+        params = _parse_trade_parameters(query)
+        notional = params["notional"]
+        base_curr = params["base_currency"]
+        quote_curr = params["quote_currency"]
+        pair = params["pair"]
+        hs_code = params["hs_code"]
+        country = params["country"]
+        sector = params["sector"]
+        corridor = params["corridor"]
+
         # 1. Spot and Forward hedge calculations
-        fx_conv = fx_engine.convert_currency(100000.0, from_curr="USD", to_curr="INR")
-        fx_hedge = fx_engine.compute_forward_hedge(100000.0, base_currency="USD", quote_currency="INR", tenor_months=6)
+        fx_conv = fx_engine.convert_currency(notional, from_curr=base_curr, to_curr=quote_curr)
+        fx_hedge = fx_engine.compute_forward_hedge(
+            notional, base_currency=base_curr, quote_currency=quote_curr, tenor_months=6
+        )
 
         # 2. Advanced Garman-Kohlhagen Zero-Cost Collar
         collar = fx_options_engine.calculate_zero_cost_collar(
-            spot=fx_conv["effective_exchange_rate"], notional=100000.0, tenor_months=6, pair="USDINR"
+            spot=fx_conv["effective_exchange_rate"], notional=notional, tenor_months=6, pair=pair
         )
 
-        # 3. Customs tariff & landed cost
+        # 3. Customs tariff & landed cost (convert notional to INR if quote currency is not INR)
+        cif_inr = (
+            fx_conv["converted_amount"]
+            if quote_curr == "INR"
+            else fx_engine.convert_currency(notional, from_curr=base_curr, to_curr="INR")["converted_amount"]
+        )
         customs_data = customs_tariff_engine.calculate_landed_import_cost(
-            cif_value_inr=fx_conv["converted_amount"], hs_code="8471", trade_partner="United States"
+            cif_value_inr=cif_inr, hs_code=hs_code, trade_partner=country
         )
 
-        # 4. SWIFT MT700 / UCP 600 Compliance Sample Audit
+        # 4. SWIFT MT700 / UCP 600 Compliance Audit
         lc_audit = swift_lc_auditor.audit_lc_presentation(
             lc_terms={
                 "31D_expiry_date": "2026-12-31",
                 "44C_latest_shipment": "2026-11-30",
-                "45A_goods_description": "Assam Orthodox Black Tea Grade TGFOP",
-                "32B_amount": 100000.0,
+                "45A_goods_description": customs_data.get("product_description", "Commercial Merchandise"),
+                "32B_amount": notional,
                 "39A_tolerance_pct": 5.0,
                 "44A_loading_port": "Kolkata Port"
             },
             commercial_invoice={
-                "goods_description": "Assam Orthodox Black Tea Grade TGFOP",
-                "total_amount": 102500.0
+                "goods_description": customs_data.get("product_description", "Commercial Merchandise"),
+                "total_amount": round(notional * 1.025, 2)
             },
             bill_of_lading={
                 "shipped_on_board_date": "2026-11-20",
@@ -81,17 +247,29 @@ class Z14HorizonAgent:
 
         # 5. EU CBAM & Freight Demurrage
         cbam_data = cbam_engine.calculate_cbam_liability(
-            sector="tea_agri", shipment_weight_metric_tons=25.0
+            sector=sector, shipment_weight_metric_tons=25.0
         )
         freight_data = freight_demurrage_engine.calculate_multimodal_shipping(
-            route="kolkata_to_rotterdam", cargo_weight_kg=25000.0, cargo_volume_cbm=65.0, container_count_40ft=2
+            route=corridor, cargo_weight_kg=25000.0, cargo_volume_cbm=65.0, container_count_40ft=2
+        )
+
+        notional_usd = (
+            notional
+            if base_curr == "USD"
+            else fx_engine.convert_currency(notional, from_curr=base_curr, to_curr="USD")["converted_amount"]
         )
 
         meta_event = {
             "type": "meta",
             "agent": self.name,
             "task_type": "GLOBAL_CROSS_BORDER_TRADE_AND_FX",
-            "notional_usd": 100000.0,
+            "notional": notional,
+            "notional_usd": notional_usd,
+            "currency_pair": f"{base_curr}->{quote_curr}",
+            "hs_code": hs_code,
+            "trade_partner": country,
+            "cbam_sector": sector,
+            "freight_corridor": corridor,
             "fx_conversion": fx_conv,
             "forward_hedge": fx_hedge,
             "zero_cost_collar": collar,
@@ -130,20 +308,22 @@ class Z14HorizonAgent:
                 full_answer += chunk
                 yield {"type": "token", "content": chunk}
         else:
+            base_sym = _CURRENCY_SYMBOLS.get(base_curr, f"{base_curr} ")
+            quote_sym = _CURRENCY_SYMBOLS.get(quote_curr, f"{quote_curr} ")
             full_answer = (
                 f"### 🌐 Z14 Horizon: Global Cross-Border Trade & FX Intelligence\n\n"
-                f"**Trade Notional Base:** `$100,000 USD` | **Spot Rate:** `₹{fx_hedge['spot_rate']}/USD`\n\n"
+                f"**Trade Notional Base:** `{base_sym}{notional:,.2f} {base_curr}` | **Spot Rate:** `{quote_sym}{fx_hedge['spot_rate']}/{base_curr}` | **Partner:** `{country}`\n\n"
                 f"#### 💱 Foreign Exchange Hedging & Garman-Kohlhagen Options Matrix\n\n"
                 f"| Trade Parameter | Baseline Spot | 6-Month Forward Lock | Zero-Cost Collar Range | Strategic Implication |\n"
                 f"| :--- | :--- | :--- | :--- | :--- |\n"
-                f"| **USD / INR Rate** | ₹{fx_hedge['spot_rate']:.2f} | ₹{fx_hedge['forward_rate']:.2f} | Floor: ₹{collar['put_floor_strike']} / Cap: ₹{collar['call_cap_strike']} | Collar completely eliminates net premium cost |\n"
-                f"| **Hedged Total (INR)** | ₹{fx_hedge['unhedged_spot_total']:,.2f} | ₹{fx_hedge['hedged_total_quote']:,.2f} | ₹{collar['hedged_value_floor_inr']:,.2f} - ₹{collar['hedged_value_cap_inr']:,.2f} | Downside floor locked at ₹{collar['put_floor_strike']}/$ |\n"
-                f"| **Customs Tariff (HS 8471)** | BCD 0% (ITA-1) | Effective: {customs_data['effective_tariff_rate_pct']}% | IGST 18% | Duty-free IT hardware import scheme |\n\n"
+                f"| **{base_curr} / {quote_curr} Rate** | {quote_sym}{fx_hedge['spot_rate']:.4f} | {quote_sym}{fx_hedge['forward_rate']:.4f} | Floor: {collar['put_floor_strike']} / Cap: {collar['call_cap_strike']} | Collar completely eliminates net premium cost |\n"
+                f"| **Hedged Total ({quote_curr})** | {quote_sym}{fx_hedge['unhedged_spot_total']:,.2f} | {quote_sym}{fx_hedge['hedged_total_quote']:,.2f} | {collar['hedged_value_floor_inr']:,.2f} - {collar['hedged_value_cap_inr']:,.2f} | Downside floor locked at {collar['put_floor_strike']} |\n"
+                f"| **Customs Tariff (HS {hs_code})** | Landed: ₹{customs_data['total_landed_cost_inr']:,.2f} | Effective: {customs_data['effective_tariff_rate_pct']}% | Duty: ₹{customs_data['total_customs_duty_inr']:,.2f} | {customs_data['product_description']} |\n\n"
                 f"#### 📜 UCP 600 Letter of Credit & Regulatory Compliance\n\n"
                 f"- **SWIFT MT700 Audit Status:** `{lc_audit['status']}` (Compliance Score: `{lc_audit['compliance_score']}/100`).\n"
                 f"- **Bank Negotiation Acceptance Probability:** `{int(lc_audit['bank_acceptance_probability']*100)}%`.\n"
-                f"- **EU CBAM Carbon Border Tax:** Embedded emissions `{cbam_data['total_embedded_emissions_tco2e']} tCO2e` with net EU tariff liability of `€{cbam_data['net_cbam_liability_eur']:,.2f}` (`₹{cbam_data['net_cbam_liability_inr']:,.2f}`).\n"
-                f"- **Multimodal Shipping:** Ocean freight for 2x40ft containers is `₹{freight_data['ocean_freight']['total_cost_inr']:,.2f}` (Transit: `{freight_data['ocean_freight']['transit_time_days']}`).\n"
+                f"- **EU CBAM Carbon Border Tax ({sector}):** Embedded emissions `{cbam_data['total_embedded_emissions_tco2e']} tCO2e` with net EU tariff liability of `€{cbam_data['net_cbam_liability_eur']:,.2f}` (`₹{cbam_data['net_cbam_liability_inr']:,.2f}`).\n"
+                f"- **Multimodal Shipping ({corridor}):** Ocean freight for 2x40ft containers is `₹{freight_data['ocean_freight']['total_cost_inr']:,.2f}` (Transit: `{freight_data['ocean_freight']['transit_time_days']}`).\n"
             )
             for tok in full_answer.split(" "):
                 yield {"type": "token", "content": tok + " "}

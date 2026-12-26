@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 from axomai.config import BASE_DIR
 
@@ -44,37 +45,94 @@ class ComputerOperator:
         vitals["active_dev_ports"] = open_ports
         return vitals
 
+    ALLOWED_COMMANDS = {
+        "git": {"status", "log", "branch", "diff", "--version"},
+        "python": {"--version", "-m"},
+        "python3": {"--version", "-m"},
+        "pytest": set(),
+        "node": {"--version"},
+        "npm": {"--version", "test", "run"},
+    }
+    ALLOWED_PY_MODULES = {"unittest", "pytest", "compileall", "py_compile"}
+
     def run_workspace_command(self, command: str, timeout_seconds: int = 25) -> Dict[str, Any]:
         """
-        Executes a safe developer command in workspace (build, test, package install).
+        Executes an allowlisted, structured developer command in workspace without invoking a shell.
+        Arbitrary shell strings and natural-language commands are strictly rejected.
         """
-        cmd_lower = command.lower()
-        # Security Guardrail: prevent destructive OS commands
-        destructive = ["rmdir /s", "del /f /s /q c:\\", "format ", "drop database", ":(){ :|:& };:"]
-        if any(d in cmd_lower for d in destructive):
+        import shlex
+
+        raw = (command or "").strip()
+        if not raw or any(ch in raw for ch in (";", "&", "|", "`", "$", ">", "<", "\n", "\r")):
             return {
                 "success": False,
                 "stdout": "",
-                "stderr": "Security Guardrail: Destructive OS command blocked by Z Sentinel.",
-                "exit_code": 403
+                "stderr": "Security Guardrail: Shell metacharacters or empty commands are blocked.",
+                "exit_code": 403,
             }
+
+        try:
+            tokens = shlex.split(raw)
+        except ValueError as exc:
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": f"Command parse error: {exc}",
+                "exit_code": 400,
+            }
+
+        if not tokens:
+            return {"success": False, "stdout": "", "stderr": "Empty command", "exit_code": 400}
+
+        exe = Path(tokens[0]).name.lower()
+        if exe.endswith(".exe"):
+            exe = exe[:-4]
+        if exe not in self.ALLOWED_COMMANDS:
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": f"Security Guardrail: Executable '{exe}' is not in the workspace allowlist.",
+                "exit_code": 403,
+            }
+
+        allowed_subs = self.ALLOWED_COMMANDS[exe]
+        if allowed_subs:
+            if len(tokens) < 2 or tokens[1] not in allowed_subs:
+                return {
+                    "success": False,
+                    "stdout": "",
+                    "stderr": f"Security Guardrail: Subcommand for '{exe}' is not allowlisted.",
+                    "exit_code": 403,
+                }
+            if exe in ("python", "python3") and tokens[1] == "-m":
+                if len(tokens) < 3 or tokens[2] not in self.ALLOWED_PY_MODULES:
+                    return {
+                        "success": False,
+                        "stdout": "",
+                        "stderr": "Security Guardrail: Python -m module is not allowlisted.",
+                        "exit_code": 403,
+                    }
+                tokens[0] = sys.executable
+            elif exe in ("python", "python3"):
+                tokens[0] = sys.executable
 
         start_t = time.perf_counter()
         try:
             res = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                tokens,
                 cwd=self.workspace_root,
                 capture_output=True,
                 text=True,
-                timeout=timeout_seconds
+                timeout=timeout_seconds,
+                shell=False,
             )
             elapsed = round((time.perf_counter() - start_t) * 1000, 2)
             return {
                 "success": res.returncode == 0,
-                "stdout": res.stdout.strip(),
-                "stderr": res.stderr.strip(),
+                "stdout": res.stdout.strip()[:16000],
+                "stderr": res.stderr.strip()[:16000],
                 "exit_code": res.returncode,
-                "runtime_ms": elapsed
+                "runtime_ms": elapsed,
             }
         except subprocess.TimeoutExpired:
             return {

@@ -13,6 +13,8 @@ from axomai.cognition.capability_model import capability_registry, CapabilityReg
 from axomai.cognition.capability_acquisition import capability_acquisition_engine, CapabilityAcquisitionEngine
 from axomai.cognition.belief_manager import belief_manager, BeliefManager
 from axomai.cognition.goal_formation import cognitive_goal_formation, CognitiveGoalFormation
+from axomai.cognition.metacognitive_engine import metacognitive_engine
+from axomai.cognition.curiosity_engine import curiosity_engine
 from axomai.proactive.perception_radar import perception_radar
 
 class CognitiveCore:
@@ -52,8 +54,18 @@ class CognitiveCore:
             if dom and val is not None:
                 self.world_model.record_metric_sample(dom, float(val))
 
-        # 3. Deliberate and formulate strategic goals
+        # 3. Deliberate, assess metacognitive uncertainty & identify curiosity knowledge gaps
         strategic_goals = self.goal_formation.deliberate_and_formulate_goals(active_signals)
+        epistemic_summary = self.belief_manager.get_epistemic_summary()
+        metacognitive_assessment = metacognitive_engine.assess_cycle_uncertainty(
+            signals=active_signals,
+            epistemic_summary=epistemic_summary,
+            strategic_goals=strategic_goals,
+        )
+        knowledge_gaps = curiosity_engine.identify_knowledge_gaps(
+            beliefs=self.belief_manager.beliefs,
+            signals=active_signals,
+        )
 
         # 4. Closed-Loop Autonomous Capability Acquisition Across Strategic Goals
         import re
@@ -93,9 +105,9 @@ class CognitiveCore:
             ]
             counterfactual_eval = self.world_model.simulate_counterfactual(candidate_actions)
 
-        # 5. Autonomous Mission Dispatch & Chained Execution Loop
+        # 5. Autonomous Mission Dispatch & Chained Execution Loop (gated by Metacognitive Uncertainty)
         executed_mission = None
-        if strategic_goals and auto_execute_top_mission:
+        if strategic_goals and auto_execute_top_mission and metacognitive_assessment.get("should_execute_autonomously", True):
             top_goal = strategic_goals[0]
             try:
                 from axomai.agents.mission_control.mission_manager import autonomous_mission_manager
@@ -121,25 +133,28 @@ class CognitiveCore:
             except Exception as m_err:
                 executed_mission = {"status": "EXECUTION_ERROR", "error": str(m_err)}
 
-        # 6. Empirical Prediction Engine Integration (Learning from Outcome)
+        # 6. Empirical Prediction Emission (kept PENDING_VERIFICATION until independent real-world outcome)
         active_prediction = None
         if executed_mission and strategic_goals:
             try:
+                from datetime import timedelta
                 from axomai.learning.prediction_engine import prediction_engine
                 top_goal = strategic_goals[0]
-                is_mission_success = executed_mission.get("status") == "COMPLETED"
+                verify_deadline = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
                 pred = prediction_engine.emit_prediction(
                     domain=top_goal.get("target_agent", "general"),
                     target_entity=top_goal.get("title", "Strategic Objective")[:60],
                     hypothesis=f"Autonomous pipeline will satisfy acceptance criteria for: {top_goal.get('action_directive', '')[:100]}",
                     predicted_outcome="MISSION_DELIVERABLES_VERIFIED",
-                    confidence=top_goal.get("feasibility", 0.85)
+                    confidence=top_goal.get("feasibility", 0.85),
+                    deadline=verify_deadline,
                 )
-                active_prediction = prediction_engine.evaluate_prediction(
-                    prediction_id=pred.prediction_id,
-                    actual_outcome=executed_mission.get("status", "UNKNOWN"),
-                    is_correct=is_mission_success
-                )
+                active_prediction = {
+                    "prediction_id": pred.prediction_id,
+                    "status": pred.status,
+                    "confidence": pred.confidence,
+                    "deadline": pred.deadline,
+                }
             except Exception:
                 pass
 
@@ -148,6 +163,8 @@ class CognitiveCore:
             "timestamp": now,
             "status": "DELIBERATIVE_CYCLE_COMPLETE",
             "signals_observed_count": len(active_signals),
+            "metacognitive_assessment": metacognitive_assessment,
+            "knowledge_gaps": knowledge_gaps,
             "strategic_goals_count": len(strategic_goals),
             "strategic_goals": strategic_goals,
             "acquired_tools_count": len(acquired_tools),

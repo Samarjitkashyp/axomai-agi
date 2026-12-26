@@ -112,6 +112,41 @@ class LLMBrain:
         self.last_error = "; ".join(errors)
         return f"[LLM Inference Error: {self.last_error}]"
 
+    def _stream_provider(
+        self,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        max_tokens: int,
+    ):
+        if model.startswith("gemini"):
+            if not self.gemini_client:
+                raise RuntimeError("GEMINI_API_KEY not configured or google-genai client unavailable")
+            full_prompt = f"{system_prompt}\n\n{user_prompt}"
+            response = self.gemini_client.models.generate_content_stream(model=model, contents=full_prompt)
+            for chunk in response:
+                if chunk.text:
+                    yield chunk.text
+            return
+
+        if not self.openai_client:
+            raise RuntimeError("OPENAI_API_KEY not configured")
+        response = self.openai_client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+            timeout=30.0,
+        )
+        for chunk in response:
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+
     def stream_generate(
         self,
         system_prompt: str,
@@ -121,47 +156,36 @@ class LLMBrain:
         model_override: Optional[str] = None
     ):
         """
-        Stream grounded reasoning tokens from LLM.
+        Stream grounded reasoning tokens from LLM with automatic provider failover.
         """
         active_model = model_override or self.model_name
+        self.last_error = None
+        self.usage_stats["requests"] += 1
 
-        if active_model.startswith("gemini"):
-            if not self.gemini_client:
-                yield "[Error: GEMINI_API_KEY not configured or google-genai client unavailable]"
-                return
+        candidates = [active_model]
+        if active_model.startswith("gemini") and self.openai_client:
+            candidates.append("gpt-4o")
+        elif not active_model.startswith("gemini") and self.gemini_client:
+            candidates.append("gemini-2.5-flash")
+
+        errors: List[str] = []
+        for idx, model in enumerate(candidates):
+            if idx > 0:
+                self.usage_stats["failovers"] += 1
+            emitted = False
             try:
-                full_prompt = f"{system_prompt}\n\n{user_prompt}"
-                response = self.gemini_client.models.generate_content_stream(
-                    model=active_model,
-                    contents=full_prompt,
-                )
-                for chunk in response:
-                    if chunk.text:
-                        yield chunk.text
-            except Exception as e:
-                yield f"[Gemini Inference Error: {str(e)}]"
-            return
+                for token in self._stream_provider(model, system_prompt, user_prompt, temperature, max_tokens):
+                    emitted = True
+                    yield token
+                return
+            except Exception as exc:
+                errors.append(f"{model}: {exc}")
+                if emitted:
+                    break
 
-        if not self.openai_client:
-            yield "[Error: OPENAI_API_KEY not configured]"
-            return
-
-        try:
-            response = self.openai_client.chat.completions.create(
-                model=active_model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=True
-            )
-            for chunk in response:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    yield chunk.choices[0].delta.content
-        except Exception as e:
-            yield f"[LLM Stream Error: {str(e)}]"
+        self.usage_stats["errors"] += 1
+        self.last_error = "; ".join(errors)
+        yield f"[LLM Stream Error: {self.last_error}]"
 
 # Global Singleton instance
 llm_brain = LLMBrain()

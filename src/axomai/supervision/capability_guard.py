@@ -23,12 +23,23 @@ class Capability(str, Enum):
     NETWORK = "NETWORK"
 
 class CapabilityToken:
-    """Security token granting bounded operational capabilities to an agent."""
+    """Security token granting bounded, resource-scoped operational capabilities to an agent."""
 
-    def __init__(self, agent_id: str, capabilities: Set[Capability], ttl_seconds: int = 3600):
+    def __init__(
+        self,
+        agent_id: str,
+        capabilities: Set[Capability],
+        ttl_seconds: int = 3600,
+        allowed_resources: Optional[List[str]] = None,
+        task_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ):
         self.token_id = f"cap_{uuid.uuid4().hex}"
         self.agent_id = agent_id
         self.capabilities = capabilities
+        self.allowed_resources = list(allowed_resources) if allowed_resources else None
+        self.task_id = task_id
+        self.user_id = user_id
         self.issued_at = time.time()
         self.expires_at = self.issued_at + ttl_seconds
 
@@ -37,6 +48,17 @@ class CapabilityToken:
 
     def has_capability(self, capability: Capability) -> bool:
         return self.is_valid() and capability in self.capabilities
+
+    def is_resource_allowed(self, resource_target: Optional[str]) -> bool:
+        if not self.allowed_resources:
+            return True
+        if not resource_target:
+            return False
+        target_l = resource_target.lower()
+        return any(
+            target_l == pat.lower() or target_l.startswith(pat.lower().rstrip("*") + "/") or pat == "*"
+            for pat in self.allowed_resources
+        )
 
 class CapabilityGuard:
     """Fine-grained capability verification and authorization perimeter."""
@@ -57,12 +79,23 @@ class CapabilityGuard:
             ttl_seconds=86400 * 365
         )
 
-    def issue_token(self, agent_id: str, capabilities: List[Capability], ttl_seconds: int = 3600) -> str:
-        """Issues a new capability token with specific access rights."""
+    def issue_token(
+        self,
+        agent_id: str,
+        capabilities: List[Capability],
+        ttl_seconds: int = 3600,
+        allowed_resources: Optional[List[str]] = None,
+        task_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> str:
+        """Issues a new capability token with specific access rights and optional resource scope."""
         token = CapabilityToken(
             agent_id=agent_id,
             capabilities=set(capabilities),
-            ttl_seconds=ttl_seconds
+            ttl_seconds=ttl_seconds,
+            allowed_resources=allowed_resources,
+            task_id=task_id,
+            user_id=user_id,
         )
         self._tokens[token.token_id] = token
         return token.token_id
@@ -100,6 +133,10 @@ class CapabilityGuard:
         token = self._tokens[token_id]
         if not token.is_valid():
             self._log_audit(token_id, token.agent_id, required_cap, resource_target, granted=False, reason="TOKEN_EXPIRED")
+            return False
+
+        if not token.is_resource_allowed(resource_target):
+            self._log_audit(token_id, token.agent_id, required_cap, resource_target, granted=False, reason="RESOURCE_SCOPE_DENIED")
             return False
 
         granted = token.has_capability(required_cap)

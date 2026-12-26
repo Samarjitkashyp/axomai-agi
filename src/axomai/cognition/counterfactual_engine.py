@@ -9,6 +9,7 @@ Enables the AGI to simulate parallel futures before executing decisions:
 
 import time
 import math
+import random
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
@@ -26,6 +27,9 @@ class SimulatedBranch:
     ripple_effects: List[str]
     expected_utility: float
     causal_rationale: str
+    p10_utility: float = 0.0
+    p90_utility: float = 0.0
+    utility_std: float = 0.0
 
 class CounterfactualEngine:
     """Deliberative simulator computing predictive consequences and counterfactual regret."""
@@ -85,12 +89,24 @@ class CounterfactualEngine:
             # Normalize latency into 0.0 - 1.0 penalty scale (1000ms = 1.0)
             norm_latency = min(1.0, est_latency / 1000.0)
 
-            # Expected Utility calculation
-            utility = (pred_reward * 0.45) - (est_cost * 0.20) - (risk * 0.20) - (norm_latency * 0.15)
-            utility = round(max(0.0, min(1.0, utility)), 3)
+            # Monte Carlo uncertainty propagation (25 stochastic draws)
+            rng = random.Random(hash(aid) & 0xFFFFFFFF)
+            mc_utilities: List[float] = []
+            for _ in range(25):
+                r_draw = max(0.0, min(1.0, pred_reward + rng.gauss(0.0, 0.08)))
+                c_draw = max(0.0, min(1.0, est_cost + rng.gauss(0.0, 0.03)))
+                k_draw = max(0.0, min(1.0, risk + rng.gauss(0.0, 0.05)))
+                l_draw = max(0.0, min(1.0, norm_latency + rng.gauss(0.0, 0.04)))
+                u = (r_draw * 0.45) - (c_draw * 0.20) - (k_draw * 0.20) - (l_draw * 0.15)
+                mc_utilities.append(max(0.0, min(1.0, u)))
+            mc_utilities.sort()
+            utility = round(sum(mc_utilities) / len(mc_utilities), 3)
+            p10_u = round(mc_utilities[max(0, int(0.1 * len(mc_utilities)))], 3)
+            p90_u = round(mc_utilities[min(len(mc_utilities) - 1, int(0.9 * len(mc_utilities)))], 3)
+            u_std = round(math.sqrt(sum((x - utility) ** 2 for x in mc_utilities) / len(mc_utilities)), 4)
 
             rationale = (
-                f"Action '{aname}' yields expected utility {utility} "
+                f"Action '{aname}' yields Monte Carlo mean utility {utility} (P10={p10_u}, P90={p90_u}) "
                 f"(Reward: {pred_reward}, Risk: {risk}, Latency: {round(est_latency, 1)}ms). "
                 f"Key consequence: {ripples[0] if ripples else 'Nominal operational progression.'}"
             )
@@ -105,7 +121,10 @@ class CounterfactualEngine:
                 risk_score=round(risk, 3),
                 ripple_effects=ripples,
                 expected_utility=utility,
-                causal_rationale=rationale
+                causal_rationale=rationale,
+                p10_utility=p10_u,
+                p90_utility=p90_u,
+                utility_std=u_std,
             )
             branches.append(branch)
 

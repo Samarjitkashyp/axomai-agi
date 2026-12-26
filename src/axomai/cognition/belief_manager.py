@@ -35,44 +35,84 @@ OPPOSITION_PAIRS: List[Tuple[str, str]] = [
 ]
 
 class Belief:
-    """An epistemic proposition held by the AGI."""
+    """An epistemic proposition held by the AGI with Bayesian probability tracking."""
+
+    VALID_STATUSES = ("UNKNOWN", "HYPOTHESIS", "SUPPORTED", "VERIFIED", "DISPUTED", "REFUTED", "EXPIRED")
 
     def __init__(
         self,
         belief_id: str,
         topic: str,
         statement: str,
-        epistemic_type: str = "HYPOTHESIS",  # FACT, HYPOTHESIS, UNVERIFIED_CLAIM, DISPUTED
-        confidence: float = 0.85,
-        source: str = "ANALYTICAL_REASONING"
+        epistemic_type: str = "HYPOTHESIS",  # FACT/VERIFIED, HYPOTHESIS, SUPPORTED, DISPUTED, REFUTED, EXPIRED
+        confidence: float = 0.50,
+        source: str = "ANALYTICAL_REASONING",
+        source_reliability: float = 0.75,
+        evidence_type: str = "ANALYTICAL_REASONING",
+        valid_until: Optional[str] = None,
     ):
         self.belief_id = belief_id
         self.topic = topic
         self.statement = statement
         self.epistemic_type = epistemic_type
-        self.confidence = max(0.0, min(1.0, confidence))
+        self.prior_probability = max(0.01, min(0.99, confidence))
+        self.posterior_probability = self.prior_probability
+        self.confidence = self.posterior_probability
         self.source = source
+        self.source_reliability = max(0.1, min(0.99, source_reliability))
+        self.evidence_type = evidence_type
         self.created_at = datetime.now(timezone.utc).isoformat()
+        self.last_verified_at: Optional[str] = None
+        self.valid_until = valid_until
+        self.contradicting_evidence: List[Dict[str, Any]] = []
         self.evidence_history: List[Dict[str, Any]] = []
 
-    def update_with_evidence(self, confirming: bool, evidence_weight: float = 0.1, note: str = "") -> None:
-        """Applies Bayesian confidence update based on new empirical evidence."""
+    def update_with_evidence(
+        self,
+        confirming: bool,
+        evidence_weight: float = 0.1,
+        note: str = "",
+        evidence_type: str = "ANALYTICAL_REASONING",
+        source_reliability: Optional[float] = None,
+    ) -> None:
+        """Applies true Bayesian posterior update based on evidence likelihood and source reliability."""
+        rel = max(0.51, min(0.98, source_reliability if source_reliability is not None else self.source_reliability))
+        # Scale likelihood by evidence_weight (0..1) and source reliability
+        strength = max(0.05, min(0.95, evidence_weight * rel))
+        likelihood_h = (0.5 + 0.45 * strength) if confirming else (0.5 - 0.45 * strength)
+        likelihood_not_h = 1.0 - likelihood_h
+
+        prior = self.posterior_probability
+        numerator = likelihood_h * prior
+        denominator = numerator + (likelihood_not_h * (1.0 - prior))
+        self.prior_probability = prior
+        self.posterior_probability = max(0.01, min(0.99, numerator / max(1e-9, denominator)))
+        self.confidence = self.posterior_probability
+        self.last_verified_at = datetime.now(timezone.utc).isoformat()
+
+        is_independent = evidence_type in {"EMPIRICAL_EXPERIMENT", "INDEPENDENT_SOURCE", "DETERMINISTIC_VERIFICATION"}
         if confirming:
-            self.confidence = min(0.99, self.confidence + evidence_weight * (1.0 - self.confidence))
-            if self.confidence > 0.95 and self.epistemic_type == "HYPOTHESIS":
+            if self.confidence > 0.92 and is_independent:
                 self.epistemic_type = "FACT"
+            elif self.confidence >= 0.65 and self.epistemic_type in ("HYPOTHESIS", "UNKNOWN"):
+                self.epistemic_type = "SUPPORTED"
         else:
-            self.confidence = max(0.01, self.confidence - evidence_weight * self.confidence)
-            if self.confidence < 0.40:
+            self.contradicting_evidence.append({"note": note, "evidence_type": evidence_type, "timestamp": self.last_verified_at})
+            if self.confidence < 0.20:
+                self.epistemic_type = "REFUTED"
+            elif self.confidence < 0.45:
                 self.epistemic_type = "DISPUTED"
 
         self.evidence_history.append({
             "confirming": confirming,
             "weight": evidence_weight,
+            "evidence_type": evidence_type,
+            "source_reliability": round(rel, 3),
+            "prior": round(prior, 4),
             "new_confidence": round(self.confidence, 4),
             "epistemic_type": self.epistemic_type,
             "note": note,
-            "timestamp": datetime.now(timezone.utc).isoformat()
+            "timestamp": self.last_verified_at,
         })
 
 class BeliefManager:

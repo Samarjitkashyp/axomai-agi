@@ -1073,7 +1073,7 @@ def execute_swarm_consensus(domains: Optional[List[str]] = None, query: str = "M
 @router.get("/agency/vitals")
 async def get_agency_vitals():
     """Returns host system hardware vitals and cache status."""
-    vitals = action_runner.get_system_vitals()
+    vitals = action_runner.get_system_vitals(token_id=capability_guard.master_token)
     return vitals
 
 # =========================================================================

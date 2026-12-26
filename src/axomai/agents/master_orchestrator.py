@@ -46,7 +46,7 @@ from axomai.memory.session_memory import session_conversation_memory
 from axomai.learning import continuous_learner
 from axomai.evolution import reflexion_engine, autonomous_developer, experiment_manager, evolution_manager
 from axomai.evaluation import axomiq_benchmark
-from axomai.supervision import agent_watchdog, circuit_breaker
+from axomai.supervision import agent_watchdog, circuit_breaker, capability_guard
 from axomai.proactive import heartbeat_daemon, goal_generator
 from axomai.metamorphosis import code_profiler, self_patcher
 from axomai.swarm_hive import agent_spawner, swarm_consensus
@@ -2364,8 +2364,8 @@ class MasterOrchestrator:
             "stage": "agency_vitals_audit",
             "message": "🖥️ Digital Agency: Auditing host hardware vitals, memory utilization, and storage integrity..."
         }
-        vitals = self.agency.get_system_vitals()
-        cache_res = self.agency.optimize_storage_caches()
+        vitals = self.agency.get_system_vitals(token_id=capability_guard.master_token)
+        cache_res = self.agency.optimize_storage_caches(token_id=capability_guard.master_token)
         yield {
             "type": "meta",
             "agent": "Digital Agency & Host Telemetry Controller",

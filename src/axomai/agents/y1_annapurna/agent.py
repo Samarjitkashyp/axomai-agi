@@ -30,6 +30,88 @@ class Y1AnnapurnaAgent:
         self.name = "Y1 Annapurna"
         self.role = "Sovereign Agri-Science & Commodity Futures Agent"
 
+    def _extract_params(self, query: str) -> Dict[str, Any]:
+        """Extracts agronomic, soil, and futures parameters from the user query."""
+        q_lower = query.lower()
+
+        known_districts = [
+            "dibrugarh", "tinsukia", "jorhat", "golaghat", "nagaon", "kamrup",
+            "shillong", "shimla", "darjeeling", "munnar", "ooty", "manali",
+            "mumbai", "kochi", "chennai", "goa", "kolkata", "chittagong",
+            "jaipur", "jodhpur", "bikaner", "kutch", "guwahati", "silchar",
+            "tezpur", "sibsagar", "lakhimpur", "barpeta", "sonitpur",
+        ]
+        district = "kamrup"
+        for d in known_districts:
+            if re.search(rf"\b{re.escape(d)}\b", q_lower):
+                district = d
+                break
+        else:
+            dist_match = re.search(
+                r"(?:district\s*(?:of|is|:|=)?\s*|\bin\s+)([A-Z][a-z]{2,24})(?:\s+district)?\b",
+                query,
+            )
+            if dist_match:
+                district = dist_match.group(1).lower()
+
+        horizon_match = re.search(
+            r"\b(\d+)\s*[- ]?(?:day|days)\s*(?:forecast|horizon|outlook|weather|window)?\b"
+            r"|(?:forecast|horizon|window)\s*(?:of|is|:|=)?\s*(\d+)\s*(?:day|days)?\b",
+            q_lower,
+        )
+        forecast_horizon_days = 7
+        if horizon_match:
+            raw_days = int(horizon_match.group(1) or horizon_match.group(2))
+            if 1 <= raw_days <= 90:
+                forecast_horizon_days = raw_days
+
+        if any(k in q_lower for k in ("mustard", "oilseed")):
+            crop = "mustard_oilseed"
+        elif any(k in q_lower for k in ("rice", "paddy", "joha")):
+            crop = "paddy_rice"
+        else:
+            crop = "tea"
+
+        ph_match = re.search(
+            r"(?:soil\s*)?p[hH]\s*(?:is|of|=|:|at)?\s*(\d+(?:\.\d+)?)\b"
+            r"|\b(\d+(?:\.\d+)?)\s*p[hH]\b",
+            query,
+        )
+        soil_ph = 4.3
+        if ph_match:
+            raw_ph = float(ph_match.group(1) or ph_match.group(2))
+            if 0.0 <= raw_ph <= 14.0:
+                soil_ph = raw_ph
+
+        tenor_match = re.search(
+            r"\b(\d+)\s*[- ]?(?:month|months|mo)\s*(?:tenor|futures|contract|forward)?\b"
+            r"|(?:tenor|maturity)\s*(?:of|is|:|=)?\s*(\d+)\s*(?:month|months|mo)?\b",
+            q_lower,
+        )
+        tenor_months = 3
+        if tenor_match:
+            raw_tenor = int(tenor_match.group(1) or tenor_match.group(2))
+            if 1 <= raw_tenor <= 36:
+                tenor_months = raw_tenor
+
+        if crop == "paddy_rice":
+            commodity_name = "joha_rice"
+        elif crop == "mustard_oilseed":
+            commodity_name = "mustard_seed"
+        elif "ctc" in q_lower:
+            commodity_name = "ctc_tea"
+        else:
+            commodity_name = "assam_orthodox_tea"
+
+        return {
+            "district": district,
+            "forecast_horizon_days": forecast_horizon_days,
+            "crop": crop,
+            "soil_ph": soil_ph,
+            "commodity_name": commodity_name,
+            "tenor_months": tenor_months,
+        }
+
     def agri_stream(
         self,
         query: str,
@@ -42,17 +124,25 @@ class Y1AnnapurnaAgent:
             "message": "🌾 Y1 Annapurna: Modeling micro-climate radar, precision soil NPK deficits & MCX futures basis..."
         }
 
+        params = self._extract_params(query)
+
         # 1. Micro-Climate Weather Forecast
-        dist = "dibrugarh" if "dibrugarh" in query.lower() else ("jorhat" if "jorhat" in query.lower() else "kamrup")
-        weather_data = weather_microclimate_engine.forecast_agronomic_weather(district=dist, forecast_horizon_days=7)
+        weather_data = weather_microclimate_engine.forecast_agronomic_weather(
+            district=params["district"],
+            forecast_horizon_days=params["forecast_horizon_days"],
+        )
 
         # 2. Precision Soil Chemistry
-        crop = "paddy_rice" if "rice" in query.lower() or "paddy" in query.lower() else "tea"
-        soil_data = soil_chemistry_engine.prescribe_soil_nutrition(crop_type=crop, soil_ph=4.3)
+        soil_data = soil_chemistry_engine.prescribe_soil_nutrition(
+            crop_type=params["crop"],
+            soil_ph=params["soil_ph"],
+        )
 
         # 3. Commodity Futures & Basis
-        comm_name = "joha_rice" if crop == "paddy_rice" else "assam_orthodox_tea"
-        futures_data = commodity_futures_engine.price_commodity_futures(commodity_name=comm_name, tenor_months=3)
+        futures_data = commodity_futures_engine.price_commodity_futures(
+            commodity_name=params["commodity_name"],
+            tenor_months=params["tenor_months"],
+        )
 
         meta_event = {
             "type": "meta",
@@ -96,10 +186,10 @@ class Y1AnnapurnaAgent:
                 f"#### 📊 Agronomic Soil, Weather & MCX Futures Matrix\n\n"
                 f"| Agro-Financial Dimension | Current Parameter | Targeted Threshold | Strategic Recommendation |\n"
                 f"| :--- | :--- | :--- | :--- |\n"
-                f"| **Micro-Climate QPF** | {w['projected_cumulative_rainfall_mm']} mm (7-Day) | Doppler: {w['doppler_radar_reflectivity_dbz']} dBZ | {w['crop_spray_suitability']} |\n"
+                f"| **Micro-Climate QPF** | {w['projected_cumulative_rainfall_mm']} mm ({w['forecast_window_days']}-Day) | Doppler: {w['doppler_radar_reflectivity_dbz']} dBZ | {w['crop_spray_suitability']} |\n"
                 f"| **Soil pH & Acidity** | pH {s['soil_ph']} ({s['ph_status']}) | Optimal: 4.5 – 5.5 | {s['ph_remediation']} |\n"
                 f"| **Soil Nutrition (NPK)** | Deficit: {s['nutrient_deficits_kg_ha']['nitrogen_n']}kg N / {s['nutrient_deficits_kg_ha']['phosphorus_p']}kg P | Target 140N / 45P / 120K | Apply {s['fertilizer_prescriptions_kg_ha']['commercial_urea_46n']}kg Urea + {s['fertilizer_prescriptions_kg_ha']['single_super_phosphate_16p']}kg SSP/ha |\n"
-                f"| **MCX Futures (3-Month)** | ₹{f['theoretical_futures_price_inr_per_kg']}/kg | Spot: ₹{f['spot_price_inr_per_kg']}/kg | {f['market_curve_structure']}; Hedge Ratio $\\beta={f['optimal_hedge_ratio_beta']}$ |\n\n"
+                f"| **MCX Futures ({f['tenor_months']}-Month)** | ₹{f['theoretical_futures_price_inr_per_kg']}/kg | Spot: ₹{f['spot_price_inr_per_kg']}/kg | {f['market_curve_structure']}; Hedge Ratio $\\beta={f['optimal_hedge_ratio_beta']}$ |\n\n"
                 f"#### 🌾 Agronomic Advisory & Risk Mitigation\n\n"
                 f"- **Yield Lift Potential:** `{s['yield_enhancement_potential']}` via split-dose nitrogen scheduling.\n"
                 f"- **Hedging Execution:** `{f['hedging_verdict']}`.\n"

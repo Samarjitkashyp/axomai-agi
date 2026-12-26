@@ -30,6 +30,77 @@ class Y3SanjeevaniAgent:
         self.name = "Y3 Sanjeevani"
         self.role = "Sovereign Healthcare & Cold-Chain Pharma Agent"
 
+    def _extract_params(self, query: str) -> Dict[str, Any]:
+        """Extracts surveillance district, pathogen name, and cold-chain temperature readings."""
+        q_lower = query.lower()
+
+        known_districts = [
+            "dibrugarh", "tinsukia", "jorhat", "golaghat", "nagaon", "kamrup",
+            "guwahati", "silchar", "tezpur", "barpeta", "sonitpur", "dhemaji",
+            "lakhimpur", "cachar", "sibsagar", "karimganj", "goalpara", "dhubri",
+        ]
+        district = "Dibrugarh"
+        for d in known_districts:
+            if re.search(rf"\b{re.escape(d)}\b", q_lower):
+                district = d.title()
+                break
+        else:
+            dist_match = re.search(
+                r"(?:district\s*(?:of|is|:|=)?\s*|\bin\s+)([A-Z][a-z]{2,24})(?:\s+district)?\b",
+                query,
+            )
+            if dist_match:
+                district = dist_match.group(1)
+
+        disease_keywords = [
+            ("dengue", "dengue"),
+            ("cholera", "water_borne_cholera"),
+            ("japanese encephalitis", "japanese_encephalitis"),
+            ("encephalitis", "japanese_encephalitis"),
+            ("malaria", "malaria"),
+            ("chikungunya", "chikungunya"),
+            ("zika", "zika"),
+            ("kala-azar", "kala_azar"),
+            ("kala azar", "kala_azar"),
+            ("covid", "covid"),
+            ("influenza", "influenza"),
+            ("flu", "influenza"),
+            ("typhoid", "typhoid"),
+            ("hepatitis", "hepatitis"),
+            ("dysentery", "dysentery"),
+        ]
+        disease = "japanese_encephalitis"
+        for kw, canonical in disease_keywords:
+            if kw in q_lower:
+                disease = canonical
+                break
+        else:
+            if re.search(r"\bje\b", q_lower):
+                disease = "japanese_encephalitis"
+
+        temperature_readings: List[float] = [4.1, 4.5, 5.2, 5.8, 6.1, 5.4, 4.8, 4.3]
+        labeled_seq = re.search(
+            r"(?:readings?|temps?|temperatures?|logger|telemetry|samples?)\s*(?:of|are|is|:|=)?\s*\[?"
+            r"([-+]?\d+(?:\.\d+)?(?:\s*(?:°\s*C|deg\s*C|C)?\s*[,;\s]+\s*[-+]?\d+(?:\.\d+)?\s*(?:°\s*C|deg\s*C|C)?)+)\]?",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if labeled_seq:
+            parsed = [float(x) for x in re.findall(r"[-+]?\d+(?:\.\d+)?", labeled_seq.group(1))]
+            if parsed:
+                temperature_readings = parsed
+        else:
+            cleaned_q = re.sub(r"\b2(?:\.0)?\s*(?:°\s*C|C)?\s*(?:to|-)\s*8(?:\.0)?\s*(?:°\s*C|C)\b", "", query, flags=re.IGNORECASE)
+            deg_matches = re.findall(r"([-+]?\d+(?:\.\d+)?)\s*(?:°\s*C|deg\s*C)\b", cleaned_q, flags=re.IGNORECASE)
+            if len(deg_matches) >= 2:
+                temperature_readings = [float(x) for x in deg_matches]
+
+        return {
+            "district": district,
+            "disease": disease,
+            "temperature_readings": temperature_readings,
+        }
+
     def healthcare_stream(
         self,
         query: str,
@@ -42,12 +113,18 @@ class Y3SanjeevaniAgent:
             "message": "🏥 Y3 Sanjeevani: Modeling outbreak SIR dynamics, IoT biological cold-chain MKT & CDSCO Schedule M..."
         }
 
+        params = self._extract_params(query)
+
         # 1. Epidemiological Outbreak SIR Simulation
-        disease = "dengue" if "dengue" in query.lower() else ("cholera" if "cholera" in query.lower() else "japanese_encephalitis")
-        epi_data = epidemiology_engine.simulate_outbreak_risk(district="Dibrugarh", disease_name=disease)
+        epi_data = epidemiology_engine.simulate_outbreak_risk(
+            district=params["district"],
+            disease_name=params["disease"],
+        )
 
         # 2. Cold-Chain MKT Audit
-        cold_data = cold_chain_auditor.calculate_mean_kinetic_temperature([4.1, 4.5, 5.2, 5.8, 6.1, 5.4, 4.8, 4.3])
+        cold_data = cold_chain_auditor.calculate_mean_kinetic_temperature(
+            params["temperature_readings"]
+        )
 
         # 3. CDSCO Schedule M GMP Audit
         gmp_data = pharma_compliance_engine.audit_manufacturing_facility()

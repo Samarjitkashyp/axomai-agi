@@ -30,6 +30,157 @@ class Y4VishwakarmaAgent:
         self.name = "Y4 Vishwakarma"
         self.role = "Mega Infrastructure, EPC & Civil Digital Twin Agent"
 
+    def _extract_params(self, query: str) -> Dict[str, Any]:
+        """Extracts EPC project, budget, EVM (SPI/CPI/PV/EV/AC), FIDIC claim, and seismic parameters."""
+        q_lower = query.lower()
+
+        project_name = "Brahmaputra Multimodal Bridge & Highway Link"
+        proj_match = re.search(
+            r"(?:project|bridge|highway|tunnel|corridor|dam|plant)\s*(?:name|called|titled|:|=)?\s*[\"']([^\"']{3,70})[\"']"
+            r"|(?:project\s*(?:name|called|:|=)\s*)([A-Z][A-Za-z0-9\s\-&]{3,60})(?=[,.;\n]|$)",
+            query,
+        )
+        if proj_match:
+            project_name = (proj_match.group(1) or proj_match.group(2)).strip()
+
+        bac = 850.0
+        bac_match = re.search(
+            r"(?:budget(?:\s*at\s*completion)?|bac|contract\s*value)\s*(?:of|is|=|:)?\s*(?:₹|INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)\s*(?:Cr|Crore)?",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if bac_match:
+            raw_bac = float(bac_match.group(1).replace(",", ""))
+            if raw_bac > 0:
+                bac = raw_bac
+
+        dur_match = re.search(
+            r"\b(\d+)\s*[- ]?(?:month|months)\s*(?:contract|duration|completion|schedule)?\b"
+            r"|(?:duration|completion)\s*(?:of|is|=|:)?\s*(\d+)\s*(?:month|months)?\b",
+            q_lower,
+        )
+        contractual_completion_months = 36
+        if dur_match:
+            raw_dur = int(dur_match.group(1) or dur_match.group(2))
+            if 1 <= raw_dur <= 240:
+                contractual_completion_months = raw_dur
+
+        scale = bac / 850.0
+        pv = round(480.0 * scale, 2)
+        ev = round(408.0 * scale, 2)
+        ac = round(445.0 * scale, 2)
+
+        pv_match = re.search(
+            r"(?:planned\s*value|\bpv\b)\s*(?:of|is|=|:)?\s*(?:₹|INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if pv_match:
+            raw_pv = float(pv_match.group(1).replace(",", ""))
+            if raw_pv > 0:
+                pv = raw_pv
+
+        ev_match = re.search(
+            r"(?:earned\s*value|\bev\b)\s*(?:of|is|=|:)?\s*(?:₹|INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if ev_match:
+            raw_ev = float(ev_match.group(1).replace(",", ""))
+            if raw_ev > 0:
+                ev = raw_ev
+        else:
+            spi_match = re.search(r"\bspi\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)\b", q_lower)
+            if spi_match:
+                spi_val = float(spi_match.group(1))
+                if 0.1 <= spi_val <= 3.0:
+                    ev = round(pv * spi_val, 2)
+
+        ac_match = re.search(
+            r"(?:actual\s*cost|\bac\b)\s*(?:of|is|=|:)?\s*(?:₹|INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if ac_match:
+            raw_ac = float(ac_match.group(1).replace(",", ""))
+            if raw_ac > 0:
+                ac = raw_ac
+        else:
+            cpi_match = re.search(r"\bcpi\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)\b", q_lower)
+            if cpi_match:
+                cpi_val = float(cpi_match.group(1))
+                if 0.1 <= cpi_val <= 3.0:
+                    ac = round(ev / cpi_val, 2)
+
+        notice_match = re.search(
+            r"notice\s*(?:served|given|filed|submitted)?\s*(?:after|at|in|within)?\s*(\d+)\s*days?"
+            r"|(\d+)\s*days?\s*(?:after\s*(?:the\s*)?event|post[- ]?event|notice\s*latency)",
+            q_lower,
+        )
+        notice_days = 18
+        if notice_match:
+            notice_days = int(notice_match.group(1) or notice_match.group(2))
+
+        eot_match = re.search(
+            r"(\d+)\s*[- ]?days?\s*(?:eot|extension\s*of\s*time|claim)\b"
+            r"|(?:eot|extension\s*of\s*time)\s*(?:claim|of|is|=|:)?\s*(\d+)\s*days?",
+            q_lower,
+        )
+        eot_days = 75
+        if eot_match:
+            eot_days = int(eot_match.group(1) or eot_match.group(2))
+
+        cost_match = re.search(
+            r"(?:prolongation\s*(?:cost|claim)|claimed\s*cost)\s*(?:of|is|=|:)?\s*(?:₹|INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)\s*(?:Cr|Crore)?",
+            query,
+            flags=re.IGNORECASE,
+        )
+        prolongation_cost = 14.50
+        if cost_match:
+            prolongation_cost = float(cost_match.group(1).replace(",", ""))
+
+        claim_type = "variation_claim" if ("variation" in q_lower or "clause 13" in q_lower) else "extension_of_time_eot"
+
+        delay_event = "Brahmaputra high-flood water levels exceeding 100-year return period"
+        delay_match = re.search(
+            r"(?:delay\s*(?:event|due\s*to|caused\s*by))\s*[:\-]?\s*([^.;\n]{5,90})",
+            query,
+            flags=re.IGNORECASE,
+        )
+        if delay_match:
+            delay_event = delay_match.group(1).strip()
+
+        seismic_zone = "Zone V"
+        zone_match = re.search(r"\bzone\s*[- ]?(ii|iii|iv|v|2|3|4|5)\b", q_lower)
+        if zone_match:
+            z_map = {"2": "Zone II", "ii": "Zone II", "3": "Zone III", "iii": "Zone III", "4": "Zone IV", "iv": "Zone IV", "5": "Zone V", "v": "Zone V"}
+            seismic_zone = z_map.get(zone_match.group(1), "Zone V")
+
+        height_match = re.search(
+            r"(\d+(?:\.\d+)?)\s*m(?:eters?)?\s*(?:high|tall|embankment|height)\b"
+            r"|embankment\s*height\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)",
+            q_lower,
+        )
+        embankment_height = 8.5
+        if height_match:
+            embankment_height = float(height_match.group(1) or height_match.group(2))
+
+        return {
+            "project_name": project_name,
+            "bac": bac,
+            "pv": pv,
+            "ev": ev,
+            "ac": ac,
+            "contractual_completion_months": contractual_completion_months,
+            "claim_type": claim_type,
+            "delay_event": delay_event,
+            "notice_days": notice_days,
+            "eot_days": eot_days,
+            "prolongation_cost": prolongation_cost,
+            "seismic_zone": seismic_zone,
+            "embankment_height": embankment_height,
+        }
+
     def infra_stream(
         self,
         query: str,
@@ -42,14 +193,32 @@ class Y4VishwakarmaAgent:
             "message": "🏗️ Y4 Vishwakarma: Analyzing Primavera 4D EVM delay, FIDIC Clause 8.4 EoT & Zone-V seismic slope..."
         }
 
+        params = self._extract_params(query)
+
         # 1. Primavera 4D EVM Schedule Delay
-        evm_data = primavera_delay_engine.evaluate_epc_schedule_evm()
+        evm_data = primavera_delay_engine.evaluate_epc_schedule_evm(
+            project_name=params["project_name"],
+            budget_at_completion_cr_inr=params["bac"],
+            planned_value_pv_cr_inr=params["pv"],
+            earned_value_ev_cr_inr=params["ev"],
+            actual_cost_ac_cr_inr=params["ac"],
+            contractual_completion_months=params["contractual_completion_months"],
+        )
 
         # 2. FIDIC Engineering Dispute Claim Audit
-        fidic_data = fidic_contract_auditor.audit_contractor_claim()
+        fidic_data = fidic_contract_auditor.audit_contractor_claim(
+            claim_type=params["claim_type"],
+            delay_event=params["delay_event"],
+            notice_served_days_after_event=params["notice_days"],
+            quantified_eot_claim_days=params["eot_days"],
+            claimed_prolongation_cost_cr_inr=params["prolongation_cost"],
+        )
 
         # 3. Seismic Zone-V Slope Stability
-        seismic_data = seismic_embankment_engine.evaluate_embankment_stability()
+        seismic_data = seismic_embankment_engine.evaluate_embankment_stability(
+            embankment_height_meters=params["embankment_height"],
+            seismic_zone=params["seismic_zone"],
+        )
 
         meta_event = {
             "type": "meta",

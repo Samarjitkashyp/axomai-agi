@@ -30,6 +30,51 @@ class Y2UrjaAgent:
         self.name = "Y2 Urja"
         self.role = "Green Energy, Carbon Credits & Smart Grid Agent"
 
+    def _extract_params(self, query: str) -> Dict[str, float]:
+        """Extracts rooftop solar area, monthly consumption, and green PPA share from query."""
+        q_lower = query.lower()
+
+        roof_match = re.search(
+            r"([\d,]+(?:\.\d+)?)\s*(?:sq\.?\s*ft|sqft|square\s*feet|sft)\b"
+            r"|(?:roof(?:top)?\s*area)\s*(?:of|is|=|:)?\s*([\d,]+(?:\.\d+)?)\b",
+            q_lower,
+        )
+        roof_area_sqft = 25000.0
+        if roof_match:
+            raw_area = float((roof_match.group(1) or roof_match.group(2)).replace(",", ""))
+            if raw_area > 0:
+                roof_area_sqft = raw_area
+
+        cons_match = re.search(
+            r"([\d,]+(?:\.\d+)?)\s*(kwh|mwh)\s*(?:/\s*month|per\s*month|monthly)?\b"
+            r"|(?:monthly\s*(?:consumption|load|demand|usage)|consumption)\s*(?:of|is|=|:)?\s*([\d,]+(?:\.\d+)?)\s*(kwh|mwh)?\b",
+            q_lower,
+        )
+        monthly_consumption_kwh = 120000.0
+        if cons_match:
+            num_str = cons_match.group(1) or cons_match.group(3)
+            unit = (cons_match.group(2) or cons_match.group(4) or "kwh").lower()
+            raw_cons = float(num_str.replace(",", ""))
+            if raw_cons > 0:
+                monthly_consumption_kwh = raw_cons * 1000.0 if unit == "mwh" else raw_cons
+
+        ppa_match = re.search(
+            r"(\d+(?:\.\d+)?)\s*%\s*(?:green\s*)?(?:ppa|open[- ]access|renewable|solar|share|mix)\b"
+            r"|(?:green\s*ppa\s*share|ppa\s*share|green\s*share|renewable\s*share)\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)\s*%?",
+            q_lower,
+        )
+        green_ppa_share_pct = 70.0
+        if ppa_match:
+            raw_ppa = float(ppa_match.group(1) or ppa_match.group(2))
+            if 0.0 <= raw_ppa <= 100.0:
+                green_ppa_share_pct = raw_ppa
+
+        return {
+            "roof_area_sqft": roof_area_sqft,
+            "monthly_consumption_kwh": monthly_consumption_kwh,
+            "green_ppa_share_pct": green_ppa_share_pct,
+        }
+
     def energy_stream(
         self,
         query: str,
@@ -42,8 +87,12 @@ class Y2UrjaAgent:
             "message": "⚡ Y2 Urja: Computing solar/hydro LCOE, Verra VCS carbon offsets & Open Access PPA..."
         }
 
+        params = self._extract_params(query)
+
         # 1. Rooftop Solar Feasibility
-        solar_data = solar_hydro_engine.evaluate_rooftop_solar_pv(roof_area_sqft=25000.0)
+        solar_data = solar_hydro_engine.evaluate_rooftop_solar_pv(
+            roof_area_sqft=params["roof_area_sqft"]
+        )
 
         # 2. Carbon Credit Quantification
         carbon_data = carbon_credits_engine.quantify_carbon_credits(
@@ -52,7 +101,8 @@ class Y2UrjaAgent:
 
         # 3. Open Access PPA Grid Optimization
         ppa_data = ppa_grid_optimizer.evaluate_green_open_access_ppa(
-            monthly_consumption_kwh=120000.0, green_ppa_share_pct=70.0
+            monthly_consumption_kwh=params["monthly_consumption_kwh"],
+            green_ppa_share_pct=params["green_ppa_share_pct"],
         )
 
         meta_event = {
@@ -98,7 +148,7 @@ class Y2UrjaAgent:
                 f"| Energy Parameter | Baseline Grid / Cost | Green Transition Value | Variance / Net Savings | Strategic Implication |\n"
                 f"| :--- | :--- | :--- | :--- | :--- |\n"
                 f"| **Electricity Tariff** | ₹{s['grid_tariff_inr_kwh']}/kWh (Discom) | ₹{s['levelized_cost_of_energy_lcoe_inr_kwh']}/kWh (LCOE) | -₹{s['grid_tariff_inr_kwh'] - s['levelized_cost_of_energy_lcoe_inr_kwh']:.2f}/kWh | Solar power eliminates grid premium |\n"
-                f"| **Annual Energy Bill** | ₹{p['baseline_annual_bill_inr']:,.2f} | ₹{p['optimized_annual_bill_inr']:,.2f} | Saves: ₹{p['annual_cost_savings_inr']:,.2f} ({p['savings_percentage']}) | 70% Green Open-Access PPA integration |\n"
+                f"| **Annual Energy Bill** | ₹{p['baseline_annual_bill_inr']:,.2f} | ₹{p['optimized_annual_bill_inr']:,.2f} | Saves: ₹{p['annual_cost_savings_inr']:,.2f} ({p['savings_percentage']}) | {p['green_power_mix_pct']} Green Open-Access PPA integration |\n"
                 f"| **Carbon Offset (VCS)** | 0 tCO2e Grid Average | {c['annual_carbon_credits_generated_tco2e']} tCO2e/yr | Revenue: ₹{c['annual_carbon_revenue_inr']:,.2f}/yr | Verified Carbon Standard (Verra) monetization |\n"
                 f"| **Capital Amortization** | Initial: ₹{s['total_capex_inr']:,.2f} | Simple Payback: {s['simple_payback_years']} Years | 25-Year Plant Life | Asset provides 21 years of near-free clean power |\n\n"
                 f"#### 🌿 Regulatory Framework & ESG Monetization\n\n"

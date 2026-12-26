@@ -7,6 +7,7 @@ jinja2
 python-multipart
 httpx
 requests
+ddgs
 
 # Database & Storage
 sqlalchemy
@@ -32,8 +33,10 @@ python-pptx
 openpyxl
 reportlab
 pymupdf
+pdfplumber
 beautifulsoup4
 edge-tts
+toml
 
 # System & CLI
 psutil

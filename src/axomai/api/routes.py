@@ -2,6 +2,7 @@ import os
 import glob
 import html
 import logging
+import mimetypes
 import shutil
 import uuid
 import json
@@ -60,12 +61,12 @@ def _require_api_key(
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 
-async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
+def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
     """Stream-read an UploadFile in 1 MB chunks, rejecting payloads larger than max_bytes."""
     chunks: List[bytes] = []
     total = 0
     while True:
-        chunk = await file.read(1024 * 1024)
+        chunk = file.file.read(1024 * 1024)
         if not chunk:
             break
         total += len(chunk)
@@ -238,7 +239,17 @@ def get_raw_file(document_id: str, db: Session = Depends(get_db)):
     if not doc or not Path(doc.file_path).exists():
         raise HTTPException(status_code=404, detail="File not found")
 
-    return FileResponse(doc.file_path, media_type=doc.mime_type)
+    raw_ext = Path(doc.file_path).suffix.lower()
+    name_ext = Path(doc.filename or "").suffix.lower()
+    headers: Optional[Dict[str, str]] = None
+    if raw_ext in {".html", ".htm", ".svg"} or name_ext in {".html", ".htm", ".svg"}:
+        safe_name = _sanitize_filename(doc.filename or Path(doc.file_path).name)
+        headers = {
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
+        }
+
+    return FileResponse(doc.file_path, media_type=doc.mime_type, headers=headers)
 
 @router.get("/documents/{document_id}/pages/{page_number}/image")
 def get_document_page_image(document_id: str, page_number: int, db: Session = Depends(get_db)):
@@ -325,18 +336,19 @@ def get_document_page_text(document_id: str, page_number: int, db: Session = Dep
     }
 
 @router.post("/upload")
-async def upload_file(file: UploadFile = File(...)):
+def upload_file(file: UploadFile = File(...)):
     """Upload a single file, audit with Z Sentinel, parse into UDM with Z1 Alpha, and cache in PostgreSQL"""
     try:
         # 1. Stream-read bounded bytes and inspect header for Z Sentinel Malware Inspection
-        content = await _read_upload_bounded(file)
+        filename = file.filename or "unnamed_document"
+        content = _read_upload_bounded(file)
         header_bytes = content[:1024]
         file_size = len(content)
 
         # 2. Z Sentinel File Security Audit
-        audit = z_sentinel_agent.audit_uploaded_file(file.filename, header_bytes, file_size)
+        audit = z_sentinel_agent.audit_uploaded_file(filename, header_bytes, file_size)
         if not audit["is_safe"]:
-            print(f"[Z Sentinel Upload Blocked] {file.filename}: {audit['reason']} (Threat: {audit['threat_type']})")
+            print(f"[Z Sentinel Upload Blocked] {filename}: {audit['reason']} (Threat: {audit['threat_type']})")
             raise HTTPException(
                 status_code=400,
                 detail=f"🛡️ Security Alert: {audit['reason']} (Threat: {audit['threat_type']})"
@@ -381,7 +393,7 @@ async def upload_file(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
 
 @router.post("/upload-batch")
-async def upload_batch(files: List[UploadFile] = File(...)):
+def upload_batch(files: List[UploadFile] = File(...)):
     """Upload up to 10 files simultaneously with Z Sentinel security inspection & Z1 Alpha indexing"""
     if len(files) > 10:
         raise HTTPException(
@@ -393,15 +405,16 @@ async def upload_batch(files: List[UploadFile] = File(...)):
     errors = []
 
     for file in files:
+        filename = file.filename or "unnamed_document"
         try:
-            content = await _read_upload_bounded(file)
+            content = _read_upload_bounded(file)
             header_bytes = content[:1024]
             file_size = len(content)
 
             # Z Sentinel audit
-            audit = z_sentinel_agent.audit_uploaded_file(file.filename, header_bytes, file_size)
+            audit = z_sentinel_agent.audit_uploaded_file(filename, header_bytes, file_size)
             if not audit["is_safe"]:
-                errors.append(f"{file.filename}: {audit['reason']}")
+                errors.append(f"{filename}: {audit['reason']}")
                 continue
 
             sanitized_filename = audit["sanitized_name"]
@@ -426,7 +439,7 @@ async def upload_batch(files: List[UploadFile] = File(...)):
                 "security_verified": True
             })
         except Exception as e:
-            errors.append(f"{file.filename}: {str(e)}")
+            errors.append(f"{filename}: {str(e)}")
 
     if not uploaded_results and errors:
         raise HTTPException(status_code=400, detail=f"All files failed security inspection: {'; '.join(errors)}")
@@ -458,6 +471,17 @@ def query_document(req: QueryRequest, db: Session = Depends(get_db)):
 
     return result
 
+def _iter_sse_events(event_iter: Any):
+    """Yield SSE-formatted event lines with resilient error recovery."""
+    try:
+        for event in event_iter:
+            yield f"data: {json.dumps(event)}\n\n"
+    except Exception as e:
+        logger.error(f"SSE stream unhandled exception: {e}", exc_info=True)
+        yield f"data: {json.dumps({'type': 'error', 'event': 'error', 'error': f'Stream resilient recovery: {str(e)}'})}\n\n"
+        yield f"data: {json.dumps({'type': 'done', 'event': 'done', 'answer': f'Stream processed with recovery: {str(e)}'})}\n\n"
+
+
 @router.post("/query-stream")
 def query_document_stream(req: QueryRequest, db: Session = Depends(get_db)):
     """Stream an evidence-grounded task query with real-time SSE typewriter tokens"""
@@ -473,12 +497,13 @@ def query_document_stream(req: QueryRequest, db: Session = Depends(get_db)):
     file_path = doc.file_path
 
     def event_generator():
-        for event in agent.query_stream(
-            question=req.query,
-            file_path=file_path,
-            session_id=req.session_id
-        ):
-            yield f"data: {json.dumps(event)}\n\n"
+        yield from _iter_sse_events(
+            agent.query_stream(
+                question=req.query,
+                file_path=file_path,
+                session_id=req.session_id
+            )
+        )
 
     return StreamingResponse(
         event_generator(),
@@ -508,12 +533,13 @@ def stream_research(req: ResearchRequest):
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
     def event_generator():
-        for event in z2_bravo_agent.research_stream(
-            topic=req.query,
-            session_id=req.session_id,
-            doc_id=req.document_id
-        ):
-            yield f"data: {json.dumps(event)}\n\n"
+        yield from _iter_sse_events(
+            z2_bravo_agent.research_stream(
+                topic=req.query,
+                session_id=req.session_id,
+                doc_id=req.document_id
+            )
+        )
 
     return StreamingResponse(
         event_generator(),
@@ -543,12 +569,13 @@ def stream_analytics(req: AnalyticsRequest):
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
     def event_generator():
-        for event in z3_echo_agent.analytics_stream(
-            query=req.query,
-            session_id=req.session_id,
-            doc_id=req.document_id
-        ):
-            yield f"data: {json.dumps(event)}\n\n"
+        yield from _iter_sse_events(
+            z3_echo_agent.analytics_stream(
+                query=req.query,
+                session_id=req.session_id,
+                doc_id=req.document_id
+            )
+        )
 
     return StreamingResponse(
         event_generator(),
@@ -602,7 +629,10 @@ def stream_master_orchestrator(req: MasterRequest):
     )
 
 @router.post("/execute-action")
-def execute_natural_language_action(req: ActionExecutionRequest):
+def execute_natural_language_action(
+    req: ActionExecutionRequest,
+    _: None = Depends(_require_api_key),
+):
     """
     Safe Natural Language Action Approval Gate.
     Executes or cancels an update proposal that was held pending user consent.
@@ -715,17 +745,8 @@ def download_generated_file(filename: str):
     if not file_path:
         raise HTTPException(status_code=404, detail="Generated file not found")
     safe_filename = file_path.name
-    
-    if safe_filename.endswith('.xlsx'):
-        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    elif safe_filename.endswith('.pptx') or safe_filename.endswith('.ppt'):
-        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    elif safe_filename.endswith('.docx') or safe_filename.endswith('.doc'):
-        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    elif safe_filename.endswith('.pdf'):
-        media_type = "application/pdf"
-    else:
-        media_type = "text/csv"
+    guessed_type, _ = mimetypes.guess_type(str(file_path))
+    media_type = guessed_type or "application/octet-stream"
     return FileResponse(
         file_path,
         media_type=media_type,
@@ -862,7 +883,11 @@ def cleanup_all_session_data(
         raise HTTPException(status_code=500, detail=f"Cleanup failed: {str(e)}")
 
 @router.delete("/documents/{document_id}")
-def delete_document(document_id: str, db: Session = Depends(get_db)):
+def delete_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    _: None = Depends(_require_api_key),
+):
     """Delete a document and its chunks from PostgreSQL"""
     try:
         doc_uuid = uuid.UUID(document_id)
@@ -903,7 +928,10 @@ def get_active_model():
     }
 
 @router.post("/settings/model")
-def switch_active_model(req: ModelSwitchRequest):
+def switch_active_model(
+    req: ModelSwitchRequest,
+    _: None = Depends(_require_api_key),
+):
     """Switch active LLM brain model"""
     llm_brain.set_model(req.model_name)
     return {
@@ -1053,7 +1081,7 @@ async def get_agency_vitals():
 # =========================================================================
 
 @router.post("/evaluation/run")
-async def run_evaluation_benchmark(version: str = "v3.1.0-candidate"):
+def run_evaluation_benchmark(version: str = "v3.1.0-candidate"):
     """
     Executes standardized AGI benchmark suite across 6 core pillars,
     evaluates against historical baseline, and returns promotion/rollback verdict.
@@ -1267,16 +1295,17 @@ async def get_sovereign_telemetry():
 # =========================================================================
 
 @router.post("/web-operator/navigate")
-async def web_navigate_and_inspect(url: str = Query(..., min_length=4)):
+def web_navigate_and_inspect(url: str = Query(..., min_length=4)):
     """Navigates to URL, parses DOM elements and forms, and checks for 2FA gates."""
     return browser_navigator.navigate_and_inspect(url)
 
 @router.post("/web-operator/fill-form")
-async def web_fill_and_submit_form(
+def web_fill_and_submit_form(
     target_url: str,
     action_url: str,
     form_fields: Dict[str, Any],
-    method: str = "POST"
+    method: str = "POST",
+    _: None = Depends(_require_api_key),
 ):
     """Autonomously fills and submits form fields to a verified action endpoint."""
     return browser_navigator.fill_and_submit_form(
@@ -1287,7 +1316,7 @@ async def web_fill_and_submit_form(
     )
 
 @router.post("/web-operator/download-document")
-async def web_download_document(download_url: str, filename: Optional[str] = None):
+def web_download_document(download_url: str, filename: Optional[str] = None):
     """Autonomously downloads a document or data file into storage/downloads/."""
     return browser_navigator.download_document_artifact(download_url=download_url, filename_hint=filename)
 
@@ -1325,7 +1354,11 @@ async def web_gate_get_pending():
     }
 
 @router.post("/web-operator/gate/approve")
-async def web_gate_approve_and_resume(gate_id: str, otp_token: Optional[str] = None):
+async def web_gate_approve_and_resume(
+    gate_id: str,
+    otp_token: Optional[str] = None,
+    _: None = Depends(_require_api_key),
+):
     """Approves a human-in-the-loop gate and resumes autonomous AGI execution."""
     return security_gate_protocol.approve_and_resume_gate(gate_id=gate_id, auth_token_or_confirmation=otp_token)
 

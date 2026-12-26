@@ -9,6 +9,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 
   <!-- Google Fonts: Plus Jakarta Sans & JetBrains Mono -->
@@ -257,8 +258,12 @@
   <!-- JAVASCRIPT APPLICATION LOGIC & CINEMATIC 3D GLOBE -->
   <script>
     // State
-    const currentSessionId = 'sess-' + Math.random().toString(36).substring(2, 9);
+    function generateSessionId() {
+      return 'sess-' + Math.random().toString(36).substring(2, 9);
+    }
+    let currentSessionId = generateSessionId();
     let attachedFiles = [];
+    let activeStreamController = null;
 
     // Initialize UI and 3D Globe
     window.addEventListener('DOMContentLoaded', () => {
@@ -1009,9 +1014,45 @@
       renderAttachedFiles();
     }
 
+    function setStreamingState(isStreaming) {
+      const sendBtn = document.getElementById('send-query-btn');
+      if (!sendBtn) return;
+      sendBtn.disabled = isStreaming;
+      sendBtn.classList.toggle('opacity-50', isStreaming);
+      sendBtn.classList.toggle('cursor-not-allowed', isStreaming);
+    }
+
+    function sanitizeHtml(rawHtml) {
+      if (typeof DOMPurify !== 'undefined') {
+        return DOMPurify.sanitize(rawHtml);
+      }
+      const doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+      const blockedTags = new Set(['script', 'iframe', 'object', 'embed', 'form', 'style', 'link', 'meta', 'base', 'svg', 'math']);
+      doc.body.querySelectorAll('*').forEach(el => {
+        if (blockedTags.has(el.tagName.toLowerCase())) {
+          el.remove();
+          return;
+        }
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          const val = attr.value.trim().toLowerCase();
+          if (name.startsWith('on') || name === 'srcdoc') {
+            el.removeAttribute(attr.name);
+          } else if (['href', 'src', 'action', 'xlink:href', 'formaction'].includes(name)) {
+            if (val.startsWith('javascript:') || val.startsWith('vbscript:') || (val.startsWith('data:') && !val.startsWith('data:image/'))) {
+              el.removeAttribute(attr.name);
+            }
+          }
+        }
+      });
+      return doc.body.innerHTML;
+    }
+
     // Chat Execution
     async function handleSendQueryForm(e) {
       e.preventDefault();
+      if (activeStreamController) return;
+
       const input = document.getElementById('user-query-input');
       const query = input.value.trim();
       if (!query && !attachedFiles.length) return;
@@ -1026,9 +1067,59 @@
       const responseCardId = 'msg-' + Math.random().toString(36).substring(2, 9);
       appendAssistantPlaceholder(responseCardId);
 
+      const controller = new AbortController();
+      activeStreamController = controller;
+      setStreamingState(true);
+
+      let fullAnswer = '';
+
+      const processSseLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data: ')) return;
+        try {
+          const event = JSON.parse(trimmed.substring(6));
+          const evType = event.type || event.event;
+          if (evType === 'meta') {
+            const agentEl = document.getElementById(`${responseCardId}-agent`);
+            const badgeEl = document.getElementById(`${responseCardId}-badge`);
+            if (agentEl && event.agent) {
+              agentEl.textContent = `AxomAI • ${event.agent}`;
+            }
+            if (badgeEl && event.task_type) {
+              badgeEl.textContent = event.task_type.replace(/_/g, ' ');
+            }
+          } else if (evType === 'sentinel_audit') {
+            const badgeEl = document.getElementById(`${responseCardId}-badge`);
+            const audit = event.audit || event.verification_audit || event;
+            if (badgeEl) {
+              const isSafe = audit.is_safe !== false && audit.security_status !== 'BLOCKED';
+              badgeEl.textContent = isSafe ? 'Z Sentinel Verified' : 'Z Sentinel Flagged';
+              badgeEl.className = isSafe
+                ? 'text-[10px] text-emerald-400 font-medium'
+                : 'text-[10px] text-amber-400 font-medium';
+            }
+          } else if (evType === 'status' && event.message && !fullAnswer) {
+            const body = document.getElementById(`${responseCardId}-body`);
+            if (body) {
+              body.innerHTML = `<span class="text-sky-400 font-medium flex items-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> ${escapeHtml(event.message)}</span>`;
+              lucide.createIcons();
+            }
+          } else if (evType === 'token' && event.content) {
+            fullAnswer += event.content;
+            updateAssistantContent(responseCardId, fullAnswer);
+          } else if ((evType === 'final' || evType === 'done') && (event.answer || event.content || fullAnswer)) {
+            fullAnswer = event.answer || event.content || fullAnswer;
+            updateAssistantContent(responseCardId, fullAnswer);
+          } else if (evType === 'error' && event.error) {
+            updateAssistantContent(responseCardId, `**Notice:** ${event.error}`);
+          }
+        } catch (_) {}
+      };
+
       try {
+        const fileTitles = filesToSend.map(f => f.title).join(', ');
         const payload = {
-          query: query || (filesToSend.length ? `Analyze the attached file: ${filesToSend[0].title}` : ''),
+          query: query || (filesToSend.length ? `Analyze the attached ${filesToSend.length === 1 ? 'file' : 'files'}: ${fileTitles}` : ''),
           session_id: currentSessionId,
           document_id: filesToSend.length ? filesToSend[0].id : null,
           document_ids: filesToSend.map(f => f.id),
@@ -1038,45 +1129,51 @@
         const res = await fetch('/api/master-stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: controller.signal
         });
+
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status} ${res.statusText}`;
+          try {
+            const errData = await res.json();
+            if (errData && errData.detail) errMsg = errData.detail;
+          } catch (_) {}
+          throw new Error(errMsg);
+        }
+        if (!res.body) {
+          throw new Error('Streaming response body is unavailable.');
+        }
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
-        let fullAnswer = '';
+        let sseBuffer = '';
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          const lines = chunk.split('\n');
+          if (done) {
+            sseBuffer += decoder.decode();
+            if (sseBuffer.trim()) {
+              processSseLine(sseBuffer);
+            }
+            break;
+          }
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split(/\r?\n/);
+          sseBuffer = lines.pop() ?? '';
 
           for (const line of lines) {
-            if (line.startsWith('data: ')) {
-              try {
-                const event = JSON.parse(line.substring(6));
-                const evType = event.type || event.event;
-                if (evType === 'status' && event.message && !fullAnswer) {
-                  const body = document.getElementById(`${responseCardId}-body`);
-                  if (body) {
-                    body.innerHTML = `<span class="text-sky-400 font-medium flex items-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> ${escapeHtml(event.message)}</span>`;
-                    lucide.createIcons();
-                  }
-                } else if (evType === 'token' && event.content) {
-                  fullAnswer += event.content;
-                  updateAssistantContent(responseCardId, fullAnswer);
-                } else if ((evType === 'final' || evType === 'done') && (event.answer || event.content || fullAnswer)) {
-                  fullAnswer = event.answer || event.content || fullAnswer;
-                  updateAssistantContent(responseCardId, fullAnswer);
-                } else if (evType === 'error' && event.error) {
-                  updateAssistantContent(responseCardId, `**Notice:** ${event.error}`);
-                }
-              } catch (_) {}
-            }
+            processSseLine(line);
           }
         }
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
         updateAssistantContent(responseCardId, `**System Notice:** ${err.message}`);
+      } finally {
+        if (activeStreamController === controller) {
+          activeStreamController = null;
+        }
+        setStreamingState(false);
       }
     }
 
@@ -1150,9 +1247,9 @@
           <div class="flex items-center justify-between border-b border-slate-700/50 pb-2.5">
             <div class="flex items-center gap-2">
               <span class="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
-              <span class="text-xs font-bold text-sky-400">AxomAI</span>
+              <span id="${id}-agent" class="text-xs font-bold text-sky-400">AxomAI</span>
             </div>
-            <div class="text-[10px] text-slate-400 font-medium">Verified Response</div>
+            <div id="${id}-badge" class="text-[10px] text-slate-400 font-medium">Verified Response</div>
           </div>
           <div class="markdown-body font-sans text-sm leading-relaxed" id="${id}-body">
             <span class="text-slate-400 font-medium flex items-center gap-2">
@@ -1169,11 +1266,15 @@
     function updateAssistantContent(id, text) {
       const body = document.getElementById(`${id}-body`);
       if (body) {
-        body.innerHTML = marked.parse(text);
+        const rawHtml = typeof marked !== 'undefined'
+          ? marked.parse(text)
+          : escapeHtml(text).replace(/\n/g, '<br>');
+        body.innerHTML = sanitizeHtml(rawHtml);
         body.querySelectorAll('a').forEach(a => {
           const href = a.getAttribute('href') || '';
           if (href.startsWith('http') || href.startsWith('/api/download/')) {
             a.setAttribute('target', '_blank');
+            a.setAttribute('rel', 'noopener noreferrer');
             if (href.includes('/download/')) {
               a.setAttribute('download', '');
             }
@@ -1186,6 +1287,13 @@
     }
 
     function clearChatUI() {
+      if (activeStreamController) {
+        activeStreamController.abort();
+        activeStreamController = null;
+      }
+      currentSessionId = generateSessionId();
+      setStreamingState(false);
+
       const container = document.getElementById('chat-messages-container');
       container.innerHTML = `
         <div id="welcome-hero" class="text-center py-20 space-y-4">

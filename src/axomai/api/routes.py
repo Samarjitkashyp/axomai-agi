@@ -1392,5 +1392,29 @@ def get_hermes_voice_audio(filename: str):
     return FileResponse(path=str(audio_path), media_type="audio/mpeg", filename=safe_name)
 
 
+@router.post("/voice/synthesize")
+def synthesize_hermes_voice(text: str = Query(..., min_length=1), language: str = Query("en")):
+    """Synthesizes a Z6 Hermes voice script and MP3 audio file."""
+    from axomai.agents.z6_hermes.tools.voice_processor import voice_processor
+    return voice_processor.prepare_speech_script(text=text, language=language, synthesize_audio=True)
+
+
+@router.get("/chronos/jobs")
+def list_chronos_jobs():
+    """Lists all Z5 Chronos scheduled background jobs."""
+    from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler
+    return {"jobs": task_scheduler.list_jobs()}
+
+
+@router.post("/chronos/jobs/{job_id}/trigger")
+def trigger_chronos_job(job_id: str):
+    """Triggers a Z5 Chronos job immediately via the orchestrator executor."""
+    from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler
+    job = task_scheduler.trigger_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Chronos job '{job_id}' not found")
+    return {"status": "TRIGGERED", "job": job}
+
+
 
 

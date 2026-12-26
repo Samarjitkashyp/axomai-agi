@@ -14,14 +14,43 @@ from axomai.db.session import sync_engine
 BASE_DIR = Path(__file__).resolve().parent
 
 
+def _chronos_orchestrator_executor(job: dict) -> str:
+    """Executes scheduled Z5 Chronos jobs through MasterOrchestrator."""
+    from axomai.agents.master_orchestrator import master_orchestrator
+
+    target = str(job.get("target_agent", "")).lower()
+    agent_map = {
+        "tri-agent swarm": "swarm",
+        "z1 alpha": "z1",
+        "z2 bravo": "z2",
+        "z3 echo": "z3",
+        "z4 nexus": "z4",
+        "z10 matrix": "z10",
+        "z13 quantum": "z13",
+        "z14 horizon": "z14",
+        "z16 omni": "z16",
+    }
+    manual_agent = agent_map.get(target, "auto")
+    answer = ""
+    for event in master_orchestrator.orchestrate_stream(
+        query=str(job.get("action") or job.get("title") or "Scheduled intelligence check"),
+        manual_agent=manual_agent,
+    ):
+        if isinstance(event, dict) and event.get("type") in ("done", "final"):
+            answer = str(event.get("answer") or event.get("content") or "")
+    return answer
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage background daemons and DB connection pools across FastAPI startup and shutdown."""
+    task_scheduler.set_executor(_chronos_orchestrator_executor)
     task_scheduler.start_background_daemon(poll_interval_seconds=60)
     try:
         yield
     finally:
         task_scheduler.stop_background_daemon()
+        task_scheduler.set_executor(None)
         sync_engine.dispose()
 
 

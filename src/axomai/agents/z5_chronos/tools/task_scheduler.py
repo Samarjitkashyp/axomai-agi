@@ -9,7 +9,7 @@ import logging
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional
 from axomai.config import settings
 
 logger = logging.getLogger(__name__)
@@ -23,8 +23,13 @@ class TaskScheduler:
         self._stop_event = threading.Event()
         self._daemon_thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
+        self._executor: Optional[Callable[[Dict[str, Any]], str]] = None
         if not self.jobs_file.exists():
             self._init_default_jobs()
+
+    def set_executor(self, executor_fn: Optional[Callable[[Dict[str, Any]], str]]) -> None:
+        """Registers a callback that executes a job's action via MasterOrchestrator."""
+        self._executor = executor_fn
 
     def _init_default_jobs(self):
         default_jobs = [
@@ -107,26 +112,53 @@ class TaskScheduler:
         self._save_jobs(jobs)
         return new_job
 
+    def _execute_job_action(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        """Runs registered orchestrator executor if present and annotates job metadata."""
+        if self._executor is not None:
+            try:
+                output = self._executor(job) or ""
+                job["last_result_preview"] = str(output)[:240]
+                job["execution_mode"] = "ORCHESTRATOR_LIVE"
+            except Exception as exc:
+                job["last_result_preview"] = f"Execution error: {exc}"[:240]
+                job["execution_mode"] = "ORCHESTRATOR_ERROR"
+        else:
+            job["execution_mode"] = "SCHEDULE_UPDATED"
+        return job
+
     def trigger_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        target_job: Optional[Dict[str, Any]] = None
         with self._lock:
             jobs = self._load_jobs()
             for j in jobs:
                 if j["job_id"] == job_id:
-                    now = datetime.now(timezone.utc)
+                    target_job = dict(j)
+                    break
+        if target_job is None:
+            return None
+
+        target_job = self._execute_job_action(target_job)
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            jobs = self._load_jobs()
+            for j in jobs:
+                if j["job_id"] == job_id:
                     j["last_run"] = now.isoformat()
                     j["next_run"] = (now + timedelta(hours=24)).isoformat()
                     j["status"] = "COMPLETED_SUCCESSFULLY"
+                    j["execution_mode"] = target_job.get("execution_mode", "SCHEDULE_UPDATED")
+                    if "last_result_preview" in target_job:
+                        j["last_result_preview"] = target_job["last_result_preview"]
                     self._save_jobs(jobs)
-                    return j
-            return None
+                    return dict(j)
+        return None
 
     def run_due_jobs(self) -> List[Dict[str, Any]]:
-        """Checks active jobs whose next_run <= now and triggers them."""
+        """Checks active jobs whose next_run <= now, executes them, and updates schedules."""
         now = datetime.now(timezone.utc)
-        triggered: List[Dict[str, Any]] = []
+        due_jobs: List[Dict[str, Any]] = []
         with self._lock:
             jobs = self._load_jobs()
-            changed = False
             for j in jobs:
                 if j.get("status") not in ("ACTIVE", "COMPLETED_SUCCESSFULLY"):
                     continue
@@ -140,16 +172,31 @@ class TaskScheduler:
                 except ValueError:
                     continue
                 if next_run_dt <= now:
+                    due_jobs.append(dict(j))
+
+        if not due_jobs:
+            return []
+
+        executed: List[Dict[str, Any]] = []
+        for dj in due_jobs:
+            executed.append(self._execute_job_action(dj))
+
+        exec_map = {d["job_id"]: d for d in executed}
+        with self._lock:
+            jobs = self._load_jobs()
+            for j in jobs:
+                if j["job_id"] in exec_map:
+                    res = exec_map[j["job_id"]]
                     j["last_run"] = now.isoformat()
                     j["next_run"] = (now + timedelta(hours=24)).isoformat()
                     j["status"] = "ACTIVE"
-                    triggered.append(dict(j))
-                    changed = True
-            if changed:
-                self._save_jobs(jobs)
-        if triggered:
-            logger.info("Chronos daemon triggered %d due job(s).", len(triggered))
-        return triggered
+                    j["execution_mode"] = res.get("execution_mode", "SCHEDULE_UPDATED")
+                    if "last_result_preview" in res:
+                        j["last_result_preview"] = res["last_result_preview"]
+            self._save_jobs(jobs)
+
+        logger.info("Chronos daemon triggered %d due job(s).", len(executed))
+        return executed
 
     def start_background_daemon(self, poll_interval_seconds: int = 60) -> None:
         """Starts the background scheduler daemon thread if not already running."""

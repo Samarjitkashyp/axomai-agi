@@ -70,8 +70,10 @@ class ZSentinelSsrfGuard:
                                 "reason": f"SSRF Protection: Host '{hostname}' resolves to private IP '{ip_str}' in '{blocked_net}'."
                             }
             except socket.gaierror:
-                # Host may be unresolvable or synthetic in tests
-                pass
+                return {
+                    "safe": False,
+                    "reason": f"SSRF Protection: Host '{hostname}' could not be resolved via DNS."
+                }
 
             return {"safe": True, "hostname": hostname}
         except Exception as e:

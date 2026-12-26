@@ -48,9 +48,17 @@ class RegionalIntelligenceCrawler:
 
         local_results = web_search_engine.multi_query_search(regional_queries, max_per_query=2)
 
-        # Ground-truth regional milestone synthesis
+        # Ground-truth regional milestone synthesis (preferring live search results when available)
         milestones = []
-        if "kamakhya" in t_lower:
+        if local_results:
+            for item in local_results[:4]:
+                milestones.append({
+                    "project": item.get("title", topic),
+                    "status": "LIVE_WEB_SOURCE",
+                    "source_url": item.get("url", ""),
+                    "key_impact": (item.get("snippet") or "")[:220],
+                })
+        elif "kamakhya" in t_lower:
             milestones = [
                 {"project": "Maa Kamakhya Divyalok Corridor", "status": "Under Active Execution", "sanctioned_budget": "₹498 Crore", "completion_target": "2026", "key_impact": "Capacity for 8,000+ pilgrims in covered access concourse, VIP corridors, and direct accessibility lifts"},
                 {"project": "Access Roads & Multi-Level Parking", "status": "Phase 1 Nearing Completion", "sanctioned_budget": "₹120 Crore", "completion_target": "Q3 2025", "key_impact": "Easing traffic congestion on Nilachal Hill with modern transit shuttles"}
@@ -69,7 +77,7 @@ class RegionalIntelligenceCrawler:
             "title": "Hyper-Local Regional Development & Ground-Truth Intelligence",
             "milestones": milestones,
             "regional_sources_count": len(local_results),
-            "state_gazette_verified": True
+            "state_gazette_verified": len(local_results) > 0
         }
 
 regional_crawler = RegionalIntelligenceCrawler()

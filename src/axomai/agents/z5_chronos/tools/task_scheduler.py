@@ -81,13 +81,14 @@ class TaskScheduler:
         title: str,
         schedule_human: str,
         target_agent: str,
-        action: str
+        action: str,
+        cron_expression: str = "0 9 * * *",
     ) -> Dict[str, Any]:
         jobs = self._load_jobs()
         new_job = {
             "job_id": f"job_{uuid.uuid4().hex[:8]}",
             "title": title,
-            "cron_expression": "0 9 * * *",
+            "cron_expression": cron_expression,
             "schedule_human": schedule_human,
             "target_agent": target_agent,
             "action": action,

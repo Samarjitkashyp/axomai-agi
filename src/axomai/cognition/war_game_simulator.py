@@ -76,17 +76,20 @@ class WarGameSimulator:
             }
         ]
 
-        # Evaluate scenarios
+        # Evaluate scenarios scaled dynamically to strategic_goal & horizon
+        horizon_penalty = min(8.0, max(0.0, (target_horizon_days - 30) * 0.05))
         for i in range(min(num_scenarios, len(scenario_templates))):
             s = scenario_templates[i]
+            resilience = round(max(60.0, s["base_survival_pct"] - horizon_penalty), 2)
+            margin_ret = round(max(55.0, s["hedged_margin_retained_pct"] - horizon_penalty * 0.8), 2)
             branches.append({
                 "scenario_id": f"branch_{i+1:02d}",
-                "scenario_name": s["name"],
+                "scenario_name": f"{s['name']} [{strategic_goal[:36]}]",
                 "shock_event": s["shock_event"],
                 "vulnerability": s["vulnerability_vector"],
                 "optimal_countermeasure": s["simulated_mitigation"],
-                "resilience_score": s["base_survival_pct"],
-                "projected_margin_retention_pct": s["hedged_margin_retained_pct"],
+                "resilience_score": resilience,
+                "projected_margin_retention_pct": margin_ret,
                 "status": "COUNTERFACTUAL_SURVIVED"
             })
 
@@ -103,8 +106,8 @@ class WarGameSimulator:
             "composite_resilience_index": avg_resilience,
             "projected_margin_retention_pct": avg_margin,
             "optimal_battle_tested_path": (
-                "Deploy multi-modal inland waterway routing coupled with Garman-Kohlhagen option collar "
-                "and captive solar arbitrage. Sovereign security perimeter 100% stable."
+                f"For '{strategic_goal}' over {target_horizon_days} days: deploy multi-modal inland waterway "
+                "routing, Garman-Kohlhagen option collar, and captive solar arbitrage with Z Sentinel perimeter."
             ),
             "simulation_duration_ms": duration_ms,
             "timestamp": now

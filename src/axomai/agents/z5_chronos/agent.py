@@ -34,12 +34,41 @@ class Z5ChronosAgent:
                 "stage": "create_schedule",
                 "message": "⏱️ Z5 Chronos: Registering new autonomous cron schedule..."
             }
-            # Parse title and action
+            # Parse cadence, cron expression, and target agent from query
+            cron_expr = "0 9 * * *"
+            schedule_human = "Every day at 9:00 AM"
+            if "every hour" in q_lower or "hourly" in q_lower:
+                cron_expr = "0 * * * *"
+                schedule_human = "Every hour"
+            elif "weekly" in q_lower or "every monday" in q_lower:
+                cron_expr = "0 9 * * 1"
+                schedule_human = "Every Monday at 9:00 AM"
+            else:
+                tm = re.search(r'\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b', q_lower)
+                if tm:
+                    hr = int(tm.group(1)) % 12 + (12 if tm.group(3) == "pm" else 0)
+                    mn = int(tm.group(2) or 0)
+                    cron_expr = f"{mn} {hr} * * *"
+                    schedule_human = f"Every day at {tm.group(0).upper()}"
+
+            target_agent = "Master Orchestrator"
+            for kw, ag_name in [
+                ("z16", "Z16 Omni"), ("satellite", "Z16 Omni"), ("flood", "Z16 Omni"),
+                ("z15", "Z15 Sovereign"), ("cve", "Z15 Sovereign"), ("security", "Z15 Sovereign"),
+                ("z17", "Z17 Apex-Global"), ("stock", "Z17 Apex-Global"),
+                ("z7", "Z7 Visionary"), ("deck", "Z7 Visionary"),
+                ("z2", "Z2 Bravo"), ("research", "Z2 Bravo"),
+            ]:
+                if kw in q_lower:
+                    target_agent = ag_name
+                    break
+
             new_job = task_scheduler.add_job(
                 title=query[:60],
-                schedule_human="Every day at 9:00 AM",
-                target_agent="Master Orchestrator",
-                action=query
+                schedule_human=schedule_human,
+                target_agent=target_agent,
+                action=query,
+                cron_expression=cron_expr,
             )
             jobs = task_scheduler.list_jobs()
 

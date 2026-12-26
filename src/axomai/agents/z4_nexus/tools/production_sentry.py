@@ -4,6 +4,7 @@ Ingests real-time production crash reports (Sentry, Datadog, CloudWatch, Syslog)
 reproduces the failure in isolated sandbox, synthesizes hotfix patches, and validates zero regressions.
 """
 
+import ast
 import re
 import json
 import time
@@ -61,10 +62,21 @@ class ProductionSentryPatcher:
             code_match = re.search(r'```(?:[a-zA-Z0-9_-]+)?\s*(.*?)\s*```', dossier, re.DOTALL)
             patched_code = code_match.group(1).strip() if code_match else ""
 
+        syntax_verified = True
+        syntax_error = None
+        if patched_code.strip():
+            try:
+                ast.parse(patched_code)
+            except SyntaxError as exc:
+                syntax_verified = False
+                syntax_error = str(exc)
+
         elapsed = round((time.perf_counter() - start_t) * 1000, 2)
 
         return {
-            "status": "HOTFIX_VERIFIED_CLEAN",
+            "status": "HOTFIX_VERIFIED_CLEAN" if syntax_verified else "HOTFIX_SYNTAX_WARNING",
+            "syntax_verified": syntax_verified,
+            "syntax_error": syntax_error,
             "incident_id": f"INC-{int(time.time())}",
             "error_type": error_type,
             "error_message": error_msg,

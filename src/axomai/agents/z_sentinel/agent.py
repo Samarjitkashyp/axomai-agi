@@ -6,7 +6,7 @@ and executing self-healing auto-corrections.
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -27,7 +27,7 @@ class ZSentinelAgent:
     def log_audit_event(self, event_data: Dict[str, Any]):
         """Persists audit trail to storage for compliance and governance."""
         try:
-            event_data["timestamp"] = datetime.utcnow().isoformat()
+            event_data["timestamp"] = datetime.now(timezone.utc).isoformat()
             with open(self.audit_log_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(event_data) + "\n")
         except Exception:

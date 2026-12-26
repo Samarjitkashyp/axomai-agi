@@ -8,7 +8,7 @@ import sqlite3
 import json
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from axomai.config import settings
@@ -126,8 +126,8 @@ class EpisodicMemory:
         metadata: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """Records an execution experience with its self-critique lesson."""
-        episode_id = f"ep_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')[:17]}"
-        timestamp = datetime.utcnow().isoformat()
+        episode_id = f"ep_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')[:17]}"
+        timestamp = datetime.now(timezone.utc).isoformat()
         tokens = " ".join(self._tokenize(f"{query} {reflection} {lesson_learned}"))
         
         with self._get_connection() as conn:

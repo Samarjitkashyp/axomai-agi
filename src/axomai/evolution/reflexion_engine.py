@@ -4,7 +4,7 @@ Evaluates agent execution outputs against grounding, completeness,
 and mathematical rigor, deriving explicit lessons learned for memory consolidation.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 import re
 
@@ -23,7 +23,7 @@ class ReflexionEngine:
         Conducts deep self-evaluation of an agent's execution.
         Computes reward score and derives a permanent rule/lesson.
         """
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
 
         if had_error:
             reward = 0.20

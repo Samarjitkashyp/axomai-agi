@@ -2,7 +2,7 @@
 
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -36,7 +36,7 @@ class TestAxomAIPhases5And6(unittest.TestCase):
                         "action": "Check prices",
                         "status": "ACTIVE",
                         "last_run": "Never",
-                        "next_run": (datetime.utcnow() - timedelta(minutes=5)).isoformat(),
+                        "next_run": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
                     }
                 ]
             )
@@ -106,14 +106,14 @@ class TestAxomAIPhases5And6(unittest.TestCase):
         self.assertEqual(form_res["status"], "BLOCKED_BY_AUTONOMY_GOVERNOR")
 
     def test_micro_swarm_dynamic_slices_endpoint(self) -> None:
-        client = TestClient(app)
-        resp = client.post(
-            "/api/sovereignty/micro-swarm",
-            params={"mission_title": "Assam Tea Logistics & FX Hedge", "target_count": 4},
-        )
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertEqual(body["micro_workers_deployed"], 4)
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/sovereignty/micro-swarm",
+                params={"mission_title": "Assam Tea Logistics & FX Hedge", "target_count": 4},
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertEqual(body["micro_workers_deployed"], 4)
 
 
 if __name__ == "__main__":

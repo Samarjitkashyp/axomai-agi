@@ -1,4 +1,4 @@
-import fitz # PyMuPDF
+import pymupdf as fitz # PyMuPDF
 import pdfplumber
 from pathlib import Path
 from typing import Dict, Any, Optional, List

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-import fitz
+import pymupdf as fitz
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors

@@ -4,7 +4,7 @@ Coordinates the closed-loop cycle of internet exploration, anti-poisoning saniti
 factual extraction, and autonomous memory consolidation.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from axomai.learning.web_harvester import web_harvester, WebHarvester
 from axomai.learning.knowledge_sanitizer import knowledge_sanitizer, KnowledgeSanitizer
@@ -28,7 +28,7 @@ class ContinuousLearner:
         Harvest -> Sanitize -> Extract Triples -> Consolidate to Graph & Episodic Memory.
         """
         self.cycle_count += 1
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         # 1. Select topic
         topic = custom_topic

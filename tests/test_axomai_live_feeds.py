@@ -89,13 +89,13 @@ class TestAxomAILiveFeeds(unittest.TestCase):
                 self.assertEqual(res["audio_status"], "AUDIO_MP3_READY")
                 self.assertEqual(res["audio_url"], f"/api/voice/audio/{dummy_name}")
 
-            client = TestClient(app)
-            ok_resp = client.get(f"/api/voice/audio/{dummy_name}")
-            self.assertEqual(ok_resp.status_code, 200)
-            self.assertEqual(ok_resp.content, b"ID3test-mp3-bytes")
+            with TestClient(app) as client:
+                ok_resp = client.get(f"/api/voice/audio/{dummy_name}")
+                self.assertEqual(ok_resp.status_code, 200)
+                self.assertEqual(ok_resp.content, b"ID3test-mp3-bytes")
 
-            bad_resp = client.get("/api/voice/audio/evil.txt")
-            self.assertEqual(bad_resp.status_code, 400)
+                bad_resp = client.get("/api/voice/audio/evil.txt")
+                self.assertEqual(bad_resp.status_code, 400)
         finally:
             if dummy_path.exists():
                 dummy_path.unlink()

@@ -4,7 +4,7 @@ Maintains active conversation context, intermediate reasoning scratchpads,
 cognitive load indexing, and rolling short-term synthesis.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 import json
 
@@ -26,7 +26,7 @@ class WorkingMemory:
 
     def push_turn(self, role: str, content: str, agent_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None):
         turn = {
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "role": role,
             "content": content,
             "agent_id": agent_id or "user",
@@ -40,7 +40,7 @@ class WorkingMemory:
     def set_scratchpad(self, key: str, value: Any):
         self.scratchpad[key] = {
             "value": value,
-            "updated_at": datetime.utcnow().isoformat()
+            "updated_at": datetime.now(timezone.utc).isoformat()
         }
         self._update_cognitive_load()
 

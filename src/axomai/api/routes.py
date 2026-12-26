@@ -282,7 +282,7 @@ def get_document_page_image(document_id: str, page_number: int, db: Session = De
     # PDF files
     if file_type == "PDF" or ext == ".pdf":
         try:
-            import fitz
+            import pymupdf as fitz
             pdf_doc = fitz.open(str(file_path))
             total_pages = len(pdf_doc)
             idx = max(0, min(page_number - 1, total_pages - 1))

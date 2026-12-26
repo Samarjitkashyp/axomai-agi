@@ -7,7 +7,7 @@ invented by AxomAI agents, making them permanently available across the fleet.
 import ast
 import sqlite3
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Callable
 from axomai.config import settings
@@ -51,7 +51,7 @@ class ProceduralMemory:
                 self._seed_default_skills(conn)
 
     def _seed_default_skills(self, conn):
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         skills = [
             (
                 "skill_mkt_arrhenius",
@@ -100,7 +100,7 @@ class ProceduralMemory:
     ) -> Dict[str, Any]:
         """Registers a newly synthesized tool or skill into procedural memory."""
         skill_id = f"skill_{skill_name.lower().replace(' ', '_')}"
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
 
         with self._get_connection() as conn:
             conn.execute("""
@@ -204,7 +204,7 @@ class ProceduralMemory:
             return {"error": str(e), "success": False}
 
     def _record_telemetry(self, skill_id: str, success: bool):
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         with self._get_connection() as conn:
             if success:
                 conn.execute("""

@@ -9,18 +9,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from axomai.config import settings
 from axomai.api.routes import router as api_router
 from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler
+from axomai.db.session import sync_engine
 
 BASE_DIR = Path(__file__).resolve().parent
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Manage background daemons across FastAPI startup and shutdown."""
+    """Manage background daemons and DB connection pools across FastAPI startup and shutdown."""
     task_scheduler.start_background_daemon(poll_interval_seconds=60)
     try:
         yield
     finally:
         task_scheduler.stop_background_daemon()
+        sync_engine.dispose()
 
 
 app = FastAPI(

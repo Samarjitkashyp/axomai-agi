@@ -330,7 +330,7 @@ class AutonomousBrowserAgent:
                     content_summary = ""
                     try:
                         if ext == ".pdf":
-                            import fitz
+                            import pymupdf as fitz
                             doc_pdf = fitz.open(dest_path)
                             raw_txt = "".join(p.get_text() for p in doc_pdf).strip()
                             if len(raw_txt) > 40:

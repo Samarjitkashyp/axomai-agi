@@ -6,7 +6,7 @@ in real-time to ensure no sub-agent breaches sovereign containment parameters.
 
 import re
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from axomai.supervision.circuit_breaker import circuit_breaker, CircuitBreaker
 
@@ -40,7 +40,7 @@ class AgentWatchdog:
         Calculates an anomaly index and determines if containment intervention is required.
         """
         self.monitored_executions += 1
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         # 1. Check for malicious rogue intent patterns
         rogue_detected = False

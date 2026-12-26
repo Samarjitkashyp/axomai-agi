@@ -3,7 +3,7 @@ import json
 import uuid
 from typing import Dict, Any, Optional, List, Generator
 from pathlib import Path
-import fitz # PyMuPDF
+import pymupdf as fitz # PyMuPDF
 from rich.console import Console
 
 from axomai.config import settings
@@ -570,7 +570,7 @@ class Z1AlphaAgent:
             target_page_num = params.get("page_number", 1)
             target_idx = max(0, min(target_page_num - 1, udm.page_count - 1))
             try:
-                import fitz
+                import pymupdf as fitz
                 pdf_doc = fitz.open(path)
                 page = pdf_doc[target_idx]
                 pix = page.get_pixmap(dpi=150)

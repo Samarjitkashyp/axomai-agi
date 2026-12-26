@@ -4,7 +4,7 @@ Fuses parallel sub-agent findings, performs weighted consensus scoring,
 and gracefully decommissions temporary agents to guarantee zero memory bloat.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from axomai.swarm_hive.agent_spawner import agent_spawner, AgentSpawner
 
@@ -19,7 +19,7 @@ class SwarmConsensus:
         Executes an end-to-end ephemeral swarm mission:
         Spawn -> Parallel Execute -> Consensus Score -> Memory Flush.
         """
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         # 1. Spawn temporary clones
         clones = self.spawner.spawn_swarm_cluster(mission_domains)

@@ -8,7 +8,7 @@ import json
 import logging
 import threading
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from axomai.config import settings
 
@@ -36,8 +36,8 @@ class TaskScheduler:
                 "target_agent": "Tri-Agent Swarm",
                 "action": "Compile internal sales and live competitor pricing into PDF dossier",
                 "status": "ACTIVE",
-                "last_run": (datetime.utcnow() - timedelta(hours=6)).isoformat(),
-                "next_run": (datetime.utcnow() + timedelta(hours=7)).isoformat()
+                "last_run": (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat(),
+                "next_run": (datetime.now(timezone.utc) + timedelta(hours=7)).isoformat()
             },
             {
                 "job_id": "job_price_monitor",
@@ -47,8 +47,8 @@ class TaskScheduler:
                 "target_agent": "Z2 Bravo",
                 "action": "Crawl live web for EV scooters and AI chip market price variances",
                 "status": "ACTIVE",
-                "last_run": (datetime.utcnow() - timedelta(hours=2)).isoformat(),
-                "next_run": (datetime.utcnow() + timedelta(hours=2)).isoformat()
+                "last_run": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+                "next_run": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
             },
             {
                 "job_id": "job_db_integrity",
@@ -58,8 +58,8 @@ class TaskScheduler:
                 "target_agent": "Z3 Echo",
                 "action": "Scan relational warehouse for negative balances and orphaned rows",
                 "status": "ACTIVE",
-                "last_run": (datetime.utcnow() - timedelta(days=2)).isoformat(),
-                "next_run": (datetime.utcnow() + timedelta(days=5)).isoformat()
+                "last_run": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+                "next_run": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
             }
         ]
         self._save_jobs(default_jobs)
@@ -101,7 +101,7 @@ class TaskScheduler:
             "action": action,
             "status": "ACTIVE",
             "last_run": "Never",
-            "next_run": (datetime.utcnow() + timedelta(hours=24)).isoformat()
+            "next_run": (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
         }
         jobs.append(new_job)
         self._save_jobs(jobs)
@@ -112,7 +112,7 @@ class TaskScheduler:
             jobs = self._load_jobs()
             for j in jobs:
                 if j["job_id"] == job_id:
-                    now = datetime.utcnow()
+                    now = datetime.now(timezone.utc)
                     j["last_run"] = now.isoformat()
                     j["next_run"] = (now + timedelta(hours=24)).isoformat()
                     j["status"] = "COMPLETED_SUCCESSFULLY"
@@ -122,7 +122,7 @@ class TaskScheduler:
 
     def run_due_jobs(self) -> List[Dict[str, Any]]:
         """Checks active jobs whose next_run <= now and triggers them."""
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         triggered: List[Dict[str, Any]] = []
         with self._lock:
             jobs = self._load_jobs()
@@ -135,6 +135,8 @@ class TaskScheduler:
                     continue
                 try:
                     next_run_dt = datetime.fromisoformat(next_run_str)
+                    if next_run_dt.tzinfo is None:
+                        next_run_dt = next_run_dt.replace(tzinfo=timezone.utc)
                 except ValueError:
                     continue
                 if next_run_dt <= now:

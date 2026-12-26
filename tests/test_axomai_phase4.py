@@ -62,25 +62,30 @@ class TestAxomAIPhase4(unittest.TestCase):
         self.assertIn("-$494.38", res["net_financial_outcome"]["net_ebitda_delta"])
 
     def test_api_security_and_health(self) -> None:
-        client = TestClient(app)
-        h = client.get("/api/system-health")
-        self.assertEqual(h.status_code, 200)
-        self.assertGreaterEqual(len(h.json()["active_agents"]), 25)
+        prev_api_key = os.environ.pop("AXOMAI_API_KEY", None)
+        try:
+            with TestClient(app) as client:
+                h = client.get("/api/system-health")
+                self.assertEqual(h.status_code, 200)
+                self.assertGreaterEqual(len(h.json()["active_agents"]), 25)
 
-        os.environ.pop("AXOMAI_ALLOW_UNSAFE_CODE_EXEC", None)
-        r403 = client.post(
-            "/api/cognition/acquire-capability?name=t&category=c&description=d&code=pass&expected_output=ok",
-            json={},
-        )
-        self.assertEqual(r403.status_code, 403)
+                os.environ.pop("AXOMAI_ALLOW_UNSAFE_CODE_EXEC", None)
+                r403 = client.post(
+                    "/api/cognition/acquire-capability?name=t&category=c&description=d&code=pass&expected_output=ok",
+                    json={},
+                )
+                self.assertEqual(r403.status_code, 403)
 
-        rep = client.post(
-            "/api/export/report",
-            json={"format": "html", "document_title": "<script>alert(1)</script>", "messages": [{"role": "user", "content": "<img src=x onerror=alert(1)>"}]},
-        )
-        self.assertEqual(rep.status_code, 200)
-        self.assertNotIn("<script>alert(1)</script>", rep.text)
-        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rep.text)
+                rep = client.post(
+                    "/api/export/report",
+                    json={"format": "html", "document_title": "<script>alert(1)</script>", "messages": [{"role": "user", "content": "<img src=x onerror=alert(1)>"}]},
+                )
+                self.assertEqual(rep.status_code, 200)
+                self.assertNotIn("<script>alert(1)</script>", rep.text)
+                self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rep.text)
+        finally:
+            if prev_api_key is not None:
+                os.environ["AXOMAI_API_KEY"] = prev_api_key
 
 
 if __name__ == "__main__":

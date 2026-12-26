@@ -6,7 +6,7 @@ benchmark accuracy, and register verified tools into Procedural Memory without h
 
 import sys
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from axomai.memory.procedural_memory import procedural_memory, ProceduralMemory
 
@@ -30,7 +30,7 @@ class AutonomousDeveloper:
         """
         Synthesizes, sandboxes, unit-tests, and deploys a new Python tool.
         """
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         # 1. Inspect code safety
         forbidden = ["os.system", "subprocess", "eval(", "shutil.rmtree", "__import__('os')", "socket", "open("]

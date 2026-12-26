@@ -5,7 +5,7 @@ and historical milestones across sessions.
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List
 from axomai.config import settings
@@ -71,10 +71,10 @@ class MemoryStore:
     def store_memory(self, content: str, category: str = "General Directive") -> Dict[str, Any]:
         memories = self._load()
         new_mem = {
-            "memory_id": f"mem_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}",
+            "memory_id": f"mem_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
             "category": category,
             "content": content,
-            "recorded_at": datetime.utcnow().isoformat()
+            "recorded_at": datetime.now(timezone.utc).isoformat()
         }
         memories.append(new_mem)
         self._save(memories)

@@ -4,7 +4,7 @@ Enforces fail-safe containment, agent quarantine, and instant state rollback
 if any agent exhibits anomalous, rogue, or out-of-control behavior.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Set, Optional
 
 class CircuitBreaker:
@@ -25,7 +25,7 @@ class CircuitBreaker:
         """
         Intercepts execution if an agent breaches the safety boundary.
         """
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
 
         # If already quarantined, block immediately
         if agent_id in self.quarantined_agents:

@@ -15,6 +15,7 @@ from axomai.cognition.belief_manager import belief_manager, BeliefManager
 from axomai.cognition.goal_formation import cognitive_goal_formation, CognitiveGoalFormation
 from axomai.cognition.metacognitive_engine import metacognitive_engine
 from axomai.cognition.curiosity_engine import curiosity_engine
+from axomai.reasoning.reasoning_controller import reasoning_controller
 from axomai.proactive.perception_radar import perception_radar
 
 class CognitiveCore:
@@ -65,6 +66,10 @@ class CognitiveCore:
         knowledge_gaps = curiosity_engine.identify_knowledge_gaps(
             beliefs=self.belief_manager.beliefs,
             signals=active_signals,
+        )
+        reasoning_trace = reasoning_controller.reason(
+            problem=strategic_goals[0].get("title", "Environmental deliberation") if strategic_goals else "Environmental deliberation",
+            context={"evidence": active_signals},
         )
 
         # 4. Closed-Loop Autonomous Capability Acquisition Across Strategic Goals
@@ -165,6 +170,7 @@ class CognitiveCore:
             "signals_observed_count": len(active_signals),
             "metacognitive_assessment": metacognitive_assessment,
             "knowledge_gaps": knowledge_gaps,
+            "reasoning_trace": reasoning_trace,
             "strategic_goals_count": len(strategic_goals),
             "strategic_goals": strategic_goals,
             "acquired_tools_count": len(acquired_tools),

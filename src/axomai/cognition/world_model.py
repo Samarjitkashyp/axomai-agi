@@ -7,25 +7,98 @@ Maintains a living, structured mental model of the external world:
 - Predictive temporal simulator (projects future trendlines and counterfactual risks).
 """
 
+import json
+import math
 import os
+import sqlite3
 import sys
+import threading
 import time
 import shutil
 import platform
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 from axomai.config import settings
 
 class WorldModel:
-    """Dynamic mental simulation and structured state of the real external environment."""
+    """Persistent temporal mental simulation and structured state of the external environment."""
 
-    def __init__(self):
+    def __init__(self, db_path: Optional[Path] = None):
+        self.db_path = db_path or (settings.STORAGE_DIR / "world_model.db")
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self.last_updated = datetime.now(timezone.utc).isoformat()
         self.entities: Dict[str, Dict[str, Any]] = {}
         self.metric_trajectories: Dict[str, List[Dict[str, Any]]] = {}
-        
+
+        self._init_db()
+        self._load_persisted_state()
         # Discover and model real external runtime environment dynamically
         self.discover_environment()
+
+    def _get_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS world_entities (
+                        entity_id TEXT PRIMARY KEY,
+                        data_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS world_metrics (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        metric_name TEXT NOT NULL,
+                        ts REAL NOT NULL,
+                        value REAL NOT NULL,
+                        source_ref TEXT NOT NULL DEFAULT 'telemetry',
+                        uncertainty REAL NOT NULL DEFAULT 0.05
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS ix_world_metrics_name_ts ON world_metrics(metric_name, ts)")
+                conn.commit()
+
+    def _load_persisted_state(self) -> None:
+        with self._lock:
+            try:
+                with self._get_connection() as conn:
+                    for row in conn.execute("SELECT entity_id, data_json FROM world_entities").fetchall():
+                        self.entities[row["entity_id"]] = json.loads(row["data_json"])
+                    for row in conn.execute(
+                        "SELECT metric_name, ts, value, source_ref, uncertainty FROM world_metrics ORDER BY ts ASC"
+                    ).fetchall():
+                        m = row["metric_name"]
+                        self.metric_trajectories.setdefault(m, []).append({
+                            "timestamp": row["ts"],
+                            "value": row["value"],
+                            "source_ref": row["source_ref"],
+                            "uncertainty": row["uncertainty"],
+                        })
+                        if len(self.metric_trajectories[m]) > 500:
+                            self.metric_trajectories[m].pop(0)
+            except Exception:
+                pass
+
+    def _persist_entity(self, entity_id: str, data: Dict[str, Any]) -> None:
+        with self._lock:
+            try:
+                with self._get_connection() as conn:
+                    conn.execute(
+                        "INSERT INTO world_entities(entity_id, data_json, updated_at) VALUES (?, ?, ?) "
+                        "ON CONFLICT(entity_id) DO UPDATE SET data_json=excluded.data_json, updated_at=excluded.updated_at",
+                        (entity_id, json.dumps(data), datetime.now(timezone.utc).isoformat()),
+                    )
+                    conn.commit()
+            except Exception:
+                pass
 
     def discover_environment(self) -> None:
         """Autonomously inspects and builds an accurate representation of the host system."""
@@ -49,12 +122,14 @@ class WorldModel:
         storage_path = settings.STORAGE_DIR
         try:
             total, used, free = shutil.disk_usage(storage_path)
-            total_gb = round(total / (1024 ** 3), 2)
-            used_gb = round(used / (1024 ** 3), 2)
-            free_gb = round(free / (1024 ** 3), 2)
-            usage_pct = round((used / total) * 100, 1)
+            total_gb: Optional[float] = round(total / (1024 ** 3), 2)
+            used_gb: Optional[float] = round(used / (1024 ** 3), 2)
+            free_gb: Optional[float] = round(free / (1024 ** 3), 2)
+            usage_pct: Optional[float] = round((used / total) * 100, 1)
+            storage_status = "HEALTHY"
         except Exception:
-            total_gb, used_gb, free_gb, usage_pct = 500.0, 50.0, 450.0, 10.0
+            total_gb, used_gb, free_gb, usage_pct = None, None, None, None
+            storage_status = "UNAVAILABLE"
 
         self.entities["storage_telemetry"] = {
             "type": "PERSISTENT_STORAGE",
@@ -63,7 +138,7 @@ class WorldModel:
             "used_disk_gb": used_gb,
             "free_disk_gb": free_gb,
             "disk_utilization_pct": usage_pct,
-            "status": "HEALTHY",
+            "status": storage_status,
             "last_discovered": now
         }
 
@@ -98,6 +173,7 @@ class WorldModel:
             "last_updated": now,
             **entity_data
         }
+        self._persist_entity(entity_id, self.entities[entity_id])
         self.last_updated = now
 
     def update_entity(self, entity_id: str, updates: Dict[str, Any]) -> None:
@@ -110,56 +186,81 @@ class WorldModel:
         else:
             self.entities[entity_id].update(updates)
             self.entities[entity_id]["last_modified"] = datetime.now(timezone.utc).isoformat()
+        self._persist_entity(entity_id, self.entities[entity_id])
         self.last_updated = datetime.now(timezone.utc).isoformat()
 
-    def record_metric_sample(self, metric_name: str, value: float) -> None:
-        """Records a timestamped metric for temporal trend modeling."""
-        if metric_name not in self.metric_trajectories:
-            self.metric_trajectories[metric_name] = []
-
+    def record_metric_sample(
+        self,
+        metric_name: str,
+        value: float,
+        source_ref: str = "telemetry",
+        uncertainty: float = 0.05,
+    ) -> None:
+        """Records a persistent timestamped metric for temporal trend modeling."""
         now = time.time()
-        self.metric_trajectories[metric_name].append({
+        sample = {
             "timestamp": now,
-            "value": value
-        })
-        # Keep last 100 samples
-        if len(self.metric_trajectories[metric_name]) > 100:
-            self.metric_trajectories[metric_name].pop(0)
+            "value": float(value),
+            "source_ref": source_ref,
+            "uncertainty": float(uncertainty),
+        }
+        with self._lock:
+            self.metric_trajectories.setdefault(metric_name, []).append(sample)
+            if len(self.metric_trajectories[metric_name]) > 500:
+                self.metric_trajectories[metric_name].pop(0)
+            try:
+                with self._get_connection() as conn:
+                    conn.execute(
+                        "INSERT INTO world_metrics(metric_name, ts, value, source_ref, uncertainty) VALUES (?, ?, ?, ?, ?)",
+                        (metric_name, now, float(value), source_ref, float(uncertainty)),
+                    )
+                    conn.commit()
+            except Exception:
+                pass
 
     def predict_trend(self, metric_name: str, horizon_hours: float = 24.0) -> Dict[str, Any]:
         """
-        Projects temporal trendline and forecasts future state.
-        Uses linear regression over historical samples if available.
+        Projects temporal trendline using OLS linear regression over all historical samples
+        and computes residual uncertainty.
         """
         samples = self.metric_trajectories.get(metric_name, [])
         if len(samples) < 2:
             return {
                 "metric": metric_name,
                 "forecast_available": False,
+                "sample_count": len(samples),
                 "current_value": samples[-1]["value"] if samples else 0.0,
                 "projected_value": samples[-1]["value"] if samples else 0.0,
-                "projected_trend": "INSUFFICIENT_HISTORY"
+                "uncertainty": 1.0,
+                "projected_trend": "INSUFFICIENT_HISTORY",
             }
 
-        t_first = samples[0]["timestamp"]
-        t_last = samples[-1]["timestamp"]
-        dt_hours = (t_last - t_first) / 3600.0 if (t_last - t_first) > 0 else 1.0
+        t0 = samples[0]["timestamp"]
+        xs = [(s["timestamp"] - t0) / 3600.0 for s in samples]
+        ys = [float(s["value"]) for s in samples]
+        n = len(xs)
+        mean_x = sum(xs) / n
+        mean_y = sum(ys) / n
+        denom = sum((x - mean_x) ** 2 for x in xs)
+        slope_per_hour = (sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / denom) if denom > 1e-9 else 0.0
+        intercept = mean_y - slope_per_hour * mean_x
 
-        v_first = samples[0]["value"]
-        v_last = samples[-1]["value"]
-        slope_per_hour = (v_last - v_first) / dt_hours
-
+        residuals = [y - (intercept + slope_per_hour * x) for x, y in zip(xs, ys)]
+        rmse = math.sqrt(sum(r * r for r in residuals) / max(1, n))
+        v_last = ys[-1]
         projected = round(v_last + (slope_per_hour * horizon_hours), 2)
         trend = "INCREASING" if slope_per_hour > 0.05 else ("DECREASING" if slope_per_hour < -0.05 else "STABLE")
 
         return {
             "metric": metric_name,
             "forecast_available": True,
+            "sample_count": n,
             "current_value": v_last,
             "slope_per_hour": round(slope_per_hour, 4),
             "projected_horizon_hours": horizon_hours,
             "projected_value": projected,
-            "trend": trend
+            "uncertainty": round(rmse, 4),
+            "trend": trend,
         }
 
     def evaluate_action_risk(self, proposed_action: str, target_resource: Optional[str] = None) -> Dict[str, Any]:

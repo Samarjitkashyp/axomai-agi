@@ -10,8 +10,10 @@ requests
 
 # Database & Storage
 sqlalchemy
+psycopg[binary]
 psycopg2-binary
 asyncpg
+greenlet
 duckdb
 
 # AI & LLM Clients

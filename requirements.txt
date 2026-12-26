@@ -31,7 +31,9 @@ openpyxl
 reportlab
 pymupdf
 beautifulsoup4
+edge-tts
 
 # System & CLI
 psutil
 rich
+websockets

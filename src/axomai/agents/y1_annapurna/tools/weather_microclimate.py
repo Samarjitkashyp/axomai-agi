@@ -4,7 +4,17 @@ Models high-resolution precipitation, hailstorm probabilities, and flood vulnera
 across Northeastern agricultural zones and tea agro-ecological belts.
 """
 
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Tuple
+
+DISTRICT_COORDS: Dict[str, Tuple[float, float]] = {
+    "dibrugarh": (27.4728, 94.9120),
+    "tinsukia": (27.4922, 95.3468),
+    "jorhat": (26.7509, 94.2037),
+    "golaghat": (26.5239, 93.9623),
+    "nagaon": (26.3464, 92.6840),
+    "kamrup": (26.1445, 91.7362),
+    "guwahati": (26.1445, 91.7362),
+}
 
 class WeatherMicroclimateEngine:
     """Computes micro-climate agronomic risks using Doppler radar and meteorological parameters."""
@@ -40,6 +50,39 @@ class WeatherMicroclimateEngine:
         else:
             return {"annual_rainfall_mm": 1400, "elevation_m": 120, "monsoon_intensity": "MODERATE"}
 
+    def _fetch_open_meteo_7d(self, district: str) -> Optional[Dict[str, float]]:
+        """Fetches live 7-day forecast from Open-Meteo (no API key required)."""
+        d_lower = district.lower().strip()
+        lat, lon = next(
+            (coords for k, coords in DISTRICT_COORDS.items() if k in d_lower),
+            (26.1445, 91.7362),  # Guwahati / Assam default
+        )
+        try:
+            import httpx
+            url = (
+                f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+                "&daily=precipitation_sum,temperature_2m_max,temperature_2m_min"
+                "&hourly=relative_humidity_2m&forecast_days=7&timezone=Asia%2FKolkata"
+            )
+            with httpx.Client(timeout=3.5) as client:
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    daily = data.get("daily", {})
+                    precip = sum(p for p in (daily.get("precipitation_sum") or []) if p is not None)
+                    tmax = daily.get("temperature_2m_max") or []
+                    tmin = daily.get("temperature_2m_min") or []
+                    temps = [((a + b) / 2.0) for a, b in zip(tmax, tmin) if a is not None and b is not None]
+                    hums = [h for h in (data.get("hourly", {}).get("relative_humidity_2m") or [])[:24] if h is not None]
+                    return {
+                        "qpf_7d_mm": round(precip, 1),
+                        "avg_temp_c": round(sum(temps) / len(temps), 1) if temps else 26.4,
+                        "humidity_pct": round(sum(hums) / len(hums), 1) if hums else 80.0,
+                    }
+        except Exception:
+            pass
+        return None
+
     def forecast_agronomic_weather(
         self,
         district: str = "Central Agronomic Basin",
@@ -47,15 +90,24 @@ class WeatherMicroclimateEngine:
     ) -> Dict[str, Any]:
         """
         Derives rainfall anomaly, hailstorm index, and micro-climate crop spray suitability.
+        Uses live Open-Meteo 7-day forecast when reachable, with regional baseline fallback.
         """
         dist_key = district.lower().strip()
         base = self.resolve_microclimate(dist_key)
+        live = self._fetch_open_meteo_7d(dist_key)
 
-        # Simulated 7-day quantitative precipitation forecast (QPF) in mm
-        qpf_rainfall_7d_mm = 68.5 if base["monsoon_intensity"] in ["HIGH", "VERY_HIGH"] else 34.0
+        if live:
+            qpf_rainfall_7d_mm = live["qpf_7d_mm"]
+            relative_humidity_pct = live["humidity_pct"]
+            avg_temp_celsius = live["avg_temp_c"]
+            weather_source = "OPEN_METEO_LIVE"
+        else:
+            qpf_rainfall_7d_mm = 68.5 if base["monsoon_intensity"] in ["HIGH", "VERY_HIGH"] else 34.0
+            relative_humidity_pct = 82.5
+            avg_temp_celsius = 26.4
+            weather_source = "REGIONAL_BASELINE"
+
         hailstorm_prob_pct = 18.0 if "tinsukia" in dist_key or "dibrugarh" in dist_key else 8.0
-        relative_humidity_pct = 82.5
-        avg_temp_celsius = 26.4
 
         # Spray window suitability for pesticides/fertilizers (high rain/wind prohibits spraying)
         spray_advisory = "OPTIMAL_SPRAY_WINDOW_DAYS_1_TO_3" if qpf_rainfall_7d_mm < 50.0 else "POSTPONE_FOLIAR_APPLICATIONS_RAIN_WASH_RISK"
@@ -67,9 +119,10 @@ class WeatherMicroclimateEngine:
             "hailstorm_probability_pct": hailstorm_prob_pct,
             "relative_humidity_pct": relative_humidity_pct,
             "mean_ambient_temp_celsius": avg_temp_celsius,
-            "doppler_radar_reflectivity_dbz": 38.5,  # Moderate convection cells
+            "doppler_radar_reflectivity_dbz": 38.5,
             "crop_spray_suitability": spray_advisory,
             "frost_risk": "ZERO_PROBABILITY",
+            "weather_source": weather_source,
             "agronomic_action": (
                 "Ensure secondary drainage channels in low-lying tea estate sections are cleared of silt. "
                 "Schedule plucking rounds ahead of heavy convective showers predicted on Day 4."

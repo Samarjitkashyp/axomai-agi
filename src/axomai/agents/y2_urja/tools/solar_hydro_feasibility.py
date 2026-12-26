@@ -4,7 +4,7 @@ Models industrial rooftop solar PV installations and micro-hydro run-of-the-rive
 with Levelized Cost of Energy (LCOE) and discounted capital payback periods.
 """
 
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 class SolarHydroFeasibilityEngine:
     """Calculates engineering yields, LCOE, and capital payback for green energy assets."""
@@ -15,23 +15,49 @@ class SolarHydroFeasibilityEngine:
         self.water_density_kg_m3 = 1000.0
         self.gravity_m_s2 = 9.81
 
+    def _fetch_live_solar_irradiance(self, lat: Optional[float], lon: Optional[float]) -> Optional[float]:
+        """Fetches live daily shortwave solar irradiance (kWh/m2/day) from Open-Meteo when coordinates are provided."""
+        if lat is None or lon is None:
+            return None
+        try:
+            import httpx
+            url = (
+                f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+                "&daily=shortwave_radiation_sum&forecast_days=3&timezone=Asia%2FKolkata"
+            )
+            with httpx.Client(timeout=3.5) as client:
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    vals = [v for v in (resp.json().get("daily", {}).get("shortwave_radiation_sum") or []) if v is not None]
+                    if vals:
+                        # 1 MJ/m2 = 0.277778 kWh/m2
+                        return round((sum(vals) / len(vals)) * 0.277778, 2)
+        except Exception:
+            pass
+        return None
+
     def evaluate_rooftop_solar_pv(
         self,
         roof_area_sqft: float = 25000.0,
         capex_per_kwp_inr: float = 42000.0,
         grid_tariff_inr_per_kwh: float = 8.50,
         performance_ratio: float = 0.78,
-        discount_rate_pct: float = 9.0
+        discount_rate_pct: float = 9.0,
+        lat: Optional[float] = None,
+        lon: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Computes installed capacity, annual kWh generation, LCOE, and payback period.
         Standard rule: 1 kWp requires approx 100 sq.ft of shadow-free rooftop area.
         """
+        live_irr = self._fetch_live_solar_irradiance(lat, lon)
+        irradiance = live_irr if live_irr is not None else self.avg_solar_irradiance_kwh_m2_day
+
         capacity_kwp = round(roof_area_sqft / 100.0, 1)
         total_capex_inr = round(capacity_kwp * capex_per_kwp_inr, 2)
 
         # Annual Generation (kWh) = Capacity (kWp) * Irradiance (kWh/m2/day) * 365 * PR
-        daily_kwh = capacity_kwp * self.avg_solar_irradiance_kwh_m2_day * performance_ratio
+        daily_kwh = capacity_kwp * irradiance * performance_ratio
         annual_generation_kwh = round(daily_kwh * 365.0, 1)
 
         # Annual grid electricity cost savings

@@ -4,10 +4,12 @@ Decodes vessel Automatic Identification System (AIS) transponder feeds to calcul
 ETA drift, and maritime chokepoint transit delays.
 """
 
+import asyncio
 import datetime
 import hashlib
+import json
 import os
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
 class MaritimeAISTracker:
     """Decodes marine AIS positions and models vessel transit bottlenecks."""
@@ -67,16 +69,69 @@ class MaritimeAISTracker:
             "telemetry_source": "SYNTHESIZED_BASELINE" if not os.getenv("AISSTREAM_API_KEY") else "AISSTREAM_CONFIGURED",
         }
 
+    def _fetch_aisstream_live(self, mmsi: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Attempts a short-lived WebSocket snapshot from aisstream.io when AISSTREAM_API_KEY is set."""
+        api_key = os.getenv("AISSTREAM_API_KEY", "").strip()
+        if not api_key:
+            return None
+
+        async def _poll() -> Optional[Dict[str, Any]]:
+            try:
+                import websockets
+            except ImportError:
+                return None
+
+            sub_msg: Dict[str, Any] = {
+                "APIKey": api_key,
+                "BoundingBoxes": [[[-90, -180], [90, 180]]],
+                "FilterMessageTypes": ["PositionReport"],
+            }
+            if mmsi:
+                sub_msg["FiltersShipMMSI"] = [str(mmsi)]
+
+            try:
+                async with websockets.connect("wss://stream.aisstream.io/v0/stream", open_timeout=4) as ws:
+                    await ws.send(json.dumps(sub_msg))
+                    raw = await asyncio.wait_for(ws.recv(), timeout=4.0)
+                    msg = json.loads(raw)
+                    meta = msg.get("MetaData", {})
+                    report = msg.get("Message", {}).get("PositionReport", {})
+                    if not report and not meta:
+                        return None
+                    return {
+                        "mmsi": str(meta.get("MMSI") or mmsi or ""),
+                        "name": (meta.get("ShipName") or "LIVE AIS VESSEL").strip(),
+                        "speed_over_ground_knots": float(report.get("Sog") or 14.0),
+                        "course_over_ground_deg": float(report.get("Cog") or 0.0),
+                        "latitude": meta.get("latitude"),
+                        "longitude": meta.get("longitude"),
+                        "telemetry_source": "AISSTREAM_LIVE",
+                        "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    }
+            except Exception:
+                return None
+
+        try:
+            return asyncio.run(_poll())
+        except RuntimeError:
+            return None
+
     def track_vessel_telemetry(self, vessel_id: str = "msc_assam_express") -> Dict[str, Any]:
         """
-        Retrieves real-time AIS telemetry, computes delay variance and bunker fuel burn rate.
+        Retrieves real-time AIS telemetry (live aisstream.io when AISSTREAM_API_KEY is set,
+        otherwise deterministic baseline), computes delay variance and bunker fuel burn rate.
         """
         v_key = vessel_id.lower().replace(" ", "_")
         if v_key in self.vessel_fleet:
-            vessel = self.vessel_fleet[v_key]
+            vessel = dict(self.vessel_fleet[v_key])
+            vessel.setdefault("telemetry_source", "FLEET_REGISTRY_BASELINE")
         else:
             vessel = self.synthesize_vessel(vessel_id)
             self.vessel_fleet[v_key] = vessel
+
+        live = self._fetch_aisstream_live(mmsi=vessel.get("mmsi") if vessel_id.isdigit() else None)
+        if live:
+            vessel.update({k: v for k, v in live.items() if v is not None})
 
         # Delay calculation
         sched = datetime.datetime.fromisoformat(vessel["scheduled_eta"].replace("Z", "+00:00"))
@@ -87,7 +142,7 @@ class MaritimeAISTracker:
         sog = vessel["speed_over_ground_knots"]
         fuel_tons_per_day = round(0.015 * (sog ** 2.4), 1)
 
-        return {
+        result = {
             "vessel_name": vessel["name"],
             "mmsi": vessel["mmsi"],
             "vessel_class": vessel["type"],
@@ -99,8 +154,12 @@ class MaritimeAISTracker:
             "projected_eta": vessel["projected_eta"],
             "eta_drift_delay_hours": f"+{delay_hours}h" if delay_hours > 0 else "ON_SCHEDULE",
             "bunker_fuel_burn_rate": f"{fuel_tons_per_day} metric tons/day",
-            "berth_readiness": "ALERT_PORT_AUTHORITY_DELAY" if delay_hours > 12 else "READY_FOR_PILOT_BOARDING"
+            "berth_readiness": "ALERT_PORT_AUTHORITY_DELAY" if delay_hours > 12 else "READY_FOR_PILOT_BOARDING",
+            "telemetry_source": vessel.get("telemetry_source", "SYNTHESIZED_BASELINE"),
         }
+        if vessel.get("latitude") is not None and vessel.get("longitude") is not None:
+            result["coordinates"] = {"lat": vessel["latitude"], "lon": vessel["longitude"]}
+        return result
 
 maritime_ais_tracker = MaritimeAISTracker()
 

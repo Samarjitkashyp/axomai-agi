@@ -1346,5 +1346,18 @@ def web_multi_tab_scrape(
     )
 
 
+@router.get("/voice/audio/{filename}")
+def get_hermes_voice_audio(filename: str):
+    """Serves synthesized Z6 Hermes MP3 audio files with path-traversal protection."""
+    safe_name = Path(filename).name
+    if safe_name != filename or not safe_name.endswith(".mp3"):
+        raise HTTPException(status_code=400, detail="Invalid audio filename")
+    audio_path = (settings.STORAGE_DIR / "audio" / safe_name).resolve()
+    audio_root = (settings.STORAGE_DIR / "audio").resolve()
+    if not str(audio_path).startswith(str(audio_root)) or not audio_path.exists():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    return FileResponse(path=str(audio_path), media_type="audio/mpeg", filename=safe_name)
+
+
 
 

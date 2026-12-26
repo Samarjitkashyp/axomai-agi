@@ -108,6 +108,44 @@ class MandiTracker:
                     }
         return None
 
+    def fetch_agmarknet_mandi_quote(self, query: str) -> List[Dict[str, Any]]:
+        """Fetches live Indian regional mandi prices from data.gov.in Agmarknet when DATA_GOV_IN_API_KEY is set."""
+        import os
+        api_key = os.getenv("DATA_GOV_IN_API_KEY", "").strip()
+        if not api_key or not query:
+            return []
+        commodity_kw = next((w.title() for w in query.split() if len(w) >= 3 and w.isalpha()), "")
+        if not commodity_kw:
+            return []
+        try:
+            import httpx
+            url = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
+            params = {
+                "api-key": api_key,
+                "format": "json",
+                "limit": 3,
+                "filters[commodity]": commodity_kw,
+            }
+            with httpx.Client(timeout=4.0) as client:
+                resp = client.get(url, params=params)
+                if resp.status_code == 200:
+                    records = resp.json().get("records") or []
+                    out: List[Dict[str, Any]] = []
+                    for r in records[:3]:
+                        modal_q = float(r.get("modal_price") or 0)
+                        out.append({
+                            "commodity": r.get("commodity", commodity_kw),
+                            "market": f"{r.get('market', '')}, {r.get('district', '')}, {r.get('state', '')}".strip(", "),
+                            "wholesale_price_inr": round(modal_q / 100.0, 2) if modal_q else None,
+                            "unit": "per kg (Agmarknet modal/100)",
+                            "arrival_date": r.get("arrival_date", ""),
+                            "source": "AGMARKNET_LIVE",
+                        })
+                    return out
+        except Exception:
+            pass
+        return []
+
     def fetch_live_commodity_quote(self, query: str) -> Optional[Dict[str, Any]]:
         """Attempts to fetch live global commodity futures quote via Yahoo Finance public endpoint."""
         symbol_map = {
@@ -151,6 +189,7 @@ class MandiTracker:
             return self.benchmarks
             
         q_lower = query.lower()
+        agmarknet_quotes = self.fetch_agmarknet_mandi_quote(query)
         live_quote = self.fetch_live_commodity_quote(query)
 
         # Check if query requests an unlisted commodity
@@ -166,6 +205,8 @@ class MandiTracker:
         results = [b for _, b in scored]
         if live_quote:
             results.insert(0, live_quote)
+        if agmarknet_quotes:
+            results = agmarknet_quotes + results
         return results
 
 mandi_tracker = MandiTracker()

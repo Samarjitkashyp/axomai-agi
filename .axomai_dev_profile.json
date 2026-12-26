@@ -1,6 +1,9 @@
 {
-  "preferred_languages": [],
-  "backend_framework": null,
+  "preferred_languages": [
+    "python",
+    "javascript"
+  ],
+  "backend_framework": "fastapi",
   "frontend_framework": null,
   "styling": null,
   "architecture_pattern": "Clean Modular Architecture",

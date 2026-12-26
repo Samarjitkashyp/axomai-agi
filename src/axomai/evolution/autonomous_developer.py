@@ -33,123 +33,44 @@ class AutonomousDeveloper:
         """
         now = datetime.now(timezone.utc).isoformat()
         
-        # 1. Inspect code safety via AST validation
-        try:
-            tree = ast.parse(code_body)
-        except SyntaxError as e:
+        # 1. Validate AST & execute unit tests in isolated subprocess sandbox
+        from axomai.core.sandbox_runner import run_sandboxed_python
+
+        test_inputs = [tc.get("inputs", {}) for tc in unit_test_cases]
+        sandbox_res = run_sandboxed_python(
+            code=code_body,
+            func_name="execute",
+            inputs=test_inputs,
+            timeout_seconds=5.0,
+        )
+        if not sandbox_res.get("success"):
+            err = sandbox_res.get("error", "Sandbox execution failed")
+            status = "REJECTED_UNSAFE_OPERATION" if any(k in err for k in ("Disallowed", "Syntax")) else "UNIT_TEST_FAILED"
             return {
-                "status": "REJECTED_UNSAFE_OPERATION",
-                "reason": f"Syntax error in synthesized code: {e}",
-                "skill_name": skill_name
+                "status": status,
+                "reason": err,
+                "error": err,
+                "skill_name": skill_name,
             }
 
-        dangerous_builtins = {
-            "eval", "exec", "compile", "open", "__import__",
-            "globals", "locals", "vars", "getattr", "setattr", "delattr",
-            "__builtins__",
-        }
-        allowed_modules = {"math", "json", "re", "datetime", "typing"}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-                return {
-                    "status": "REJECTED_UNSAFE_OPERATION",
-                    "reason": f"Forbidden dunder attribute '{node.attr}' detected in synthesized code.",
-                    "skill_name": skill_name
-                }
-            if isinstance(node, ast.Name) and node.id in dangerous_builtins:
-                return {
-                    "status": "REJECTED_UNSAFE_OPERATION",
-                    "reason": f"Forbidden builtin '{node.id}' detected in synthesized code.",
-                    "skill_name": skill_name
-                }
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.split(".")[0] not in allowed_modules:
-                        return {
-                            "status": "REJECTED_UNSAFE_OPERATION",
-                            "reason": f"Forbidden module import '{alias.name}' detected in synthesized code.",
-                            "skill_name": skill_name
-                        }
-            if isinstance(node, ast.ImportFrom):
-                if node.level != 0 or not node.module or node.module.split(".")[0] not in allowed_modules:
+        outputs = sandbox_res.get("outputs") or []
+        passed_tests = 0
+        for i, (tc, result) in enumerate(zip(unit_test_cases, outputs)):
+            expected = tc.get("expected_output")
+            if isinstance(expected, float) and isinstance(result, (int, float)):
+                if abs(result - expected) > 0.05:
                     return {
-                        "status": "REJECTED_UNSAFE_OPERATION",
-                        "reason": f"Forbidden module import '{node.module}' detected in synthesized code.",
-                        "skill_name": skill_name
+                        "status": "UNIT_TEST_FAILED",
+                        "error": f"Test #{i+1} failed: Expected {expected}, got {result}",
+                        "skill_name": skill_name,
                     }
-
-        # 2. Prepare Sandbox Environment
-        def _safe_import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
-            if level == 0 and name.split(".")[0] in allowed_modules:
-                return __import__(name, globals, locals, fromlist, level)
-            raise ImportError(f"Import of module '{name}' is restricted by sovereign sandbox policy.")
-
-        safe_builtins: Dict[str, Any] = {
-            "__import__": _safe_import,
-            "range": range,
-            "len": len,
-            "min": min,
-            "max": max,
-            "sum": sum,
-            "round": round,
-            "abs": abs,
-            "float": float,
-            "int": int,
-            "str": str,
-            "bool": bool,
-            "list": list,
-            "dict": dict,
-            "tuple": tuple,
-            "set": set,
-            "enumerate": enumerate,
-            "zip": zip,
-            "sorted": sorted,
-            "any": any,
-            "all": all,
-            "isinstance": isinstance,
-            "Exception": Exception,
-            "ValueError": ValueError,
-            "TypeError": TypeError,
-            "KeyError": KeyError,
-            "IndexError": IndexError,
-            "ZeroDivisionError": ZeroDivisionError,
-        }
-        scope: Dict[str, Any] = {"__builtins__": safe_builtins}
-        
-        # 3. Compile and Run Unit Tests
-        try:
-            exec(code_body, scope, scope)
-            if "execute" not in scope or not callable(scope["execute"]):
+            elif expected is not None and result != expected:
                 return {
-                    "status": "COMPILATION_ERROR",
-                    "reason": "Synthesized code must define a callable function 'execute(**kwargs)'",
-                    "skill_name": skill_name
+                    "status": "UNIT_TEST_FAILED",
+                    "error": f"Test #{i+1} failed: Expected {expected}, got {result}",
+                    "skill_name": skill_name,
                 }
-
-            # Run test cases
-            passed_tests = 0
-            for i, tc in enumerate(unit_test_cases):
-                inputs = tc.get("inputs", {})
-                expected = tc.get("expected_output")
-                result = scope["execute"](**inputs)
-                
-                # Numeric tolerance comparison if float
-                if isinstance(expected, float) and isinstance(result, float):
-                    if abs(result - expected) > 0.05:
-                        raise AssertionError(f"Test #{i+1} failed: Expected {expected}, got {result}")
-                elif expected is not None and result != expected:
-                    raise AssertionError(f"Test #{i+1} failed: Expected {expected}, got {result}")
-                
-                passed_tests += 1
-
-        except Exception as e:
-            tb = traceback.format_exc()
-            return {
-                "status": "UNIT_TEST_FAILED",
-                "error": str(e),
-                "traceback": tb[-200:],
-                "skill_name": skill_name
-            }
+            passed_tests += 1
 
         # 4. Deploy to Procedural Memory
         reg_res = self.procedural.register_skill(

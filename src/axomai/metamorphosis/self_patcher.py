@@ -33,71 +33,49 @@ class SelfPatcher:
         """
         now = datetime.now(timezone.utc).isoformat()
         
-        # 1. Security scan
-        prohibited = ["os.system", "subprocess", "eval(", "rmtree", "socket", "open("]
-        for p in prohibited:
-            if p in optimized_code:
-                return {
-                    "patch_id": patch_id,
-                    "status": "REJECTED_UNSAFE",
-                    "reason": f"Code contains prohibited keyword '{p}'"
-                }
+        # 1. Validate AST & run unit tests in isolated subprocess sandbox
+        from axomai.core.sandbox_runner import run_sandboxed_python
 
-        # 2. Sandbox Compilation
-        def _safe_import(name, *args, **kwargs):
-            allowed = {"math", "json", "re", "datetime", "typing"}
-            if name in allowed:
-                return __import__(name, *args, **kwargs)
-            raise ImportError(f"Module '{name}' blocked in patch sandbox.")
-
-        safe_builtins = {
-            "__import__": _safe_import,
-            "math": __import__("math"),
-            "range": range,
-            "len": len,
-            "min": min,
-            "max": max,
-            "sum": sum,
-            "round": round,
-            "abs": abs,
-            "float": float,
-            "int": int,
-            "str": str,
-            "list": list,
-            "dict": dict
-        }
-        scope = {}
-
-        try:
-            t0 = time.perf_counter()
-            exec(optimized_code, {"__builtins__": safe_builtins}, scope)
-            if "execute" not in scope or not callable(scope["execute"]):
-                return {
-                    "patch_id": patch_id,
-                    "status": "COMPILATION_ERROR",
-                    "reason": "Optimized code must expose callable 'execute(**kwargs)' entrypoint"
-                }
-
-            patched_func = scope["execute"]
-
-            # 3. Unit Test Verification
-            for i, (inp, exp) in enumerate(zip(test_inputs, expected_outputs)):
-                res = patched_func(**inp)
-                if isinstance(exp, float) and isinstance(res, float):
-                    if abs(res - exp) > 0.05:
-                        raise AssertionError(f"Regression in test #{i+1}: expected {exp}, got {res}")
-                elif res != exp:
-                    raise AssertionError(f"Regression in test #{i+1}: expected {exp}, got {res}")
-
-            t1 = time.perf_counter()
-            verification_latency_ms = round((t1 - t0) * 1000, 2)
-
-        except Exception as e:
+        t0 = time.perf_counter()
+        sandbox_res = run_sandboxed_python(
+            code=optimized_code,
+            func_name="execute",
+            inputs=list(test_inputs),
+            timeout_seconds=5.0,
+        )
+        if not sandbox_res.get("success"):
+            err = sandbox_res.get("error", "Sandbox validation failed")
+            status = "REJECTED_UNSAFE" if any(k in err for k in ("Disallowed", "Syntax")) else "SANDBOX_TEST_FAILED"
             return {
                 "patch_id": patch_id,
-                "status": "SANDBOX_TEST_FAILED",
-                "error": str(e)
+                "status": status,
+                "reason": err,
+                "error": err,
             }
+
+        outputs = sandbox_res.get("outputs") or []
+        for i, (res, exp) in enumerate(zip(outputs, expected_outputs)):
+            if isinstance(exp, float) and isinstance(res, (int, float)):
+                if abs(res - exp) > 0.05:
+                    return {
+                        "patch_id": patch_id,
+                        "status": "SANDBOX_TEST_FAILED",
+                        "error": f"Regression in test #{i+1}: expected {exp}, got {res}",
+                    }
+            elif res != exp:
+                return {
+                    "patch_id": patch_id,
+                    "status": "SANDBOX_TEST_FAILED",
+                    "error": f"Regression in test #{i+1}: expected {exp}, got {res}",
+                }
+
+        verification_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+        def patched_func(**kw: Any) -> Any:
+            r = run_sandboxed_python(code=optimized_code, func_name="execute", inputs=[kw], timeout_seconds=5.0)
+            if not r.get("success"):
+                raise RuntimeError(r.get("error", "Patched function execution failed"))
+            return (r.get("outputs") or [None])[0]
 
         # 4. Live Runtime Hot-Swapping (Zero Downtime)
         if target_object and target_method_name:

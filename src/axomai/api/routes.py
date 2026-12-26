@@ -347,7 +347,7 @@ def get_document_page_text(document_id: str, page_number: int, db: Session = Dep
     }
 
 @router.post("/upload")
-def upload_file(file: UploadFile = File(...)):
+def upload_file(file: UploadFile = File(...), _: None = Depends(_require_api_key)):
     """Upload a single file, audit with Z Sentinel, parse into UDM with Z1 Alpha, and cache in PostgreSQL"""
     try:
         # 1. Stream-read bounded bytes and inspect header for Z Sentinel Malware Inspection
@@ -404,7 +404,7 @@ def upload_file(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
 
 @router.post("/upload-batch")
-def upload_batch(files: List[UploadFile] = File(...)):
+def upload_batch(files: List[UploadFile] = File(...), _: None = Depends(_require_api_key)):
     """Upload up to 10 files simultaneously with Z Sentinel security inspection & Z1 Alpha indexing"""
     if len(files) > 10:
         raise HTTPException(
@@ -463,7 +463,7 @@ def upload_batch(files: List[UploadFile] = File(...)):
     }
 
 @router.post("/query")
-def query_document(req: QueryRequest, db: Session = Depends(get_db)):
+def query_document(req: QueryRequest, db: Session = Depends(get_db), _: None = Depends(_require_api_key)):
     """Execute an evidence-grounded task query on a document"""
     try:
         doc_uuid = uuid.UUID(req.document_id)
@@ -494,7 +494,7 @@ def _iter_sse_events(event_iter: Any):
 
 
 @router.post("/query-stream")
-def query_document_stream(req: QueryRequest, db: Session = Depends(get_db)):
+def query_document_stream(req: QueryRequest, db: Session = Depends(get_db), _: None = Depends(_require_api_key)):
     """Stream an evidence-grounded task query with real-time SSE typewriter tokens"""
     try:
         doc_uuid = uuid.UUID(req.document_id)
@@ -527,7 +527,7 @@ def query_document_stream(req: QueryRequest, db: Session = Depends(get_db)):
     )
 
 @router.post("/research")
-def execute_research(req: ResearchRequest):
+def execute_research(req: ResearchRequest, _: None = Depends(_require_api_key)):
     """Execute deep web & market research synchronously with Z2 Bravo"""
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
@@ -538,7 +538,7 @@ def execute_research(req: ResearchRequest):
     )
 
 @router.post("/research-stream")
-def stream_research(req: ResearchRequest):
+def stream_research(req: ResearchRequest, _: None = Depends(_require_api_key)):
     """Real-time SSE token & source streaming for Z2 Bravo deep web research"""
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
@@ -563,7 +563,7 @@ def stream_research(req: ResearchRequest):
     )
 
 @router.post("/analytics")
-def execute_analytics(req: AnalyticsRequest):
+def execute_analytics(req: AnalyticsRequest, _: None = Depends(_require_api_key)):
     """Execute enterprise database querying, forecasting or what-if simulation with Z3 Echo"""
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
@@ -574,7 +574,7 @@ def execute_analytics(req: AnalyticsRequest):
     )
 
 @router.post("/analytics-stream")
-def stream_analytics(req: AnalyticsRequest):
+def stream_analytics(req: AnalyticsRequest, _: None = Depends(_require_api_key)):
     """Real-time SSE token & analytics streaming for Z3 Echo"""
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
@@ -600,7 +600,7 @@ def stream_analytics(req: AnalyticsRequest):
 
 @router.post("/master-stream")
 @router.post("/master/stream")
-def stream_master_orchestrator(req: MasterRequest):
+def stream_master_orchestrator(req: MasterRequest, _: None = Depends(_require_api_key)):
     """
     Unified Autonomous Master Orchestrator SSE Streaming Endpoint.
     Automatically classifies and routes prompts to Z1 Alpha, Z2 Bravo, Z3 Echo,

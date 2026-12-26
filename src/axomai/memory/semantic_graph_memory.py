@@ -438,6 +438,36 @@ class SemanticGraphMemory:
         return None
 
     @staticmethod
+    def _embed_text_neural(text: str) -> Optional[List[float]]:
+        """Attempts neural embedding via Gemini or OpenAI when API keys are set; returns None on offline/error."""
+        import os
+        clean = (text or "").strip()
+        if not clean:
+            return None
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if gemini_key:
+            try:
+                from google import genai
+                client = genai.Client(api_key=gemini_key)
+                resp = client.models.embed_content(model="text-embedding-004", contents=clean)
+                vals = resp.embeddings[0].values if getattr(resp, "embeddings", None) else None
+                if vals:
+                    return list(vals)
+            except Exception:
+                pass
+        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if openai_key:
+            try:
+                from openai import OpenAI
+                client = OpenAI(api_key=openai_key, timeout=5.0)
+                resp = client.embeddings.create(model="text-embedding-3-small", input=clean)
+                if resp.data:
+                    return list(resp.data[0].embedding)
+            except Exception:
+                pass
+        return None
+
+    @staticmethod
     def _embed_text(text: str, dims: int = 128) -> List[float]:
         """Generates an L2-normalized 128-dim hybrid word + character-trigram semantic vector."""
         import hashlib
@@ -487,14 +517,20 @@ class SemanticGraphMemory:
 
         q_lower = (keyword or "").lower().strip()
         q_tokens = [t for t in q_lower.split() if len(t) >= 2]
-        q_vec = self._embed_text(q_lower)
+        use_neural = len(rows) <= 40
+        q_neural = self._embed_text_neural(q_lower) if use_neural else None
+        q_vec = q_neural if q_neural is not None else self._embed_text(q_lower)
 
         scored: List[tuple] = []
         for row in rows:
             doc_text = f"{row['subject_name']} {row['predicate']} {row['object_name']}".lower()
             lexical_hits = sum(1 for t in q_tokens if t in doc_text)
             lexical_score = (lexical_hits / max(1, len(q_tokens))) if q_tokens else 0.0
-            vec_score = max(0.0, self._cosine_sim(q_vec, self._embed_text(doc_text)))
+            d_vec = self._embed_text_neural(doc_text) if q_neural is not None else self._embed_text(doc_text)
+            if d_vec is None or len(d_vec) != len(q_vec):
+                vec_score = max(0.0, self._cosine_sim(self._embed_text(q_lower), self._embed_text(doc_text)))
+            else:
+                vec_score = max(0.0, self._cosine_sim(q_vec, d_vec))
             hybrid_score = (0.55 * vec_score) + (0.45 * lexical_score)
             if hybrid_score > 0.05 or (q_lower and q_lower in doc_text):
                 row_out = dict(row)

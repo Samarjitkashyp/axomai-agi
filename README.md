@@ -2,16 +2,14 @@
 
 [![Python Version](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110%2B-009688.svg)](https://fastapi.tiangolo.com)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%2B%20%7C%20pgvector-336791.svg)](https://www.postgresql.org)
+[![Database](https://img.shields.io/badge/PostgreSQL%20%2B%20SQLite-WAL%20%2B%20Hybrid%20Vector-336791.svg)](https://www.postgresql.org)
 [![LinkedIn](https://img.shields.io/badge/LinkedIn-Axom%20AI-0077B5?style=flat&logo=linkedin&logoColor=white)](https://www.linkedin.com/company/ai-axom/)
-[![Architecture](https://img.shields.io/badge/Architecture-Sovereign%20AGI%20Fleet-gold.svg)](#-architectural-blueprint)
-[![Agents](https://img.shields.io/badge/Active%20Agents-25%20Autonomous%20Fleet-green.svg)](#-autonomous-agent-fleet-directory-a-to-z)
-[![Security](https://img.shields.io/badge/Security-Zero--Trust%20Iron--Dome-red.svg)](#-zero-trust-security-iron-dome-z-sentinel)
+[![Architecture](https://img.shields.io/badge/Architecture-Multi--Agent%20Platform-gold.svg)](#-architectural-blueprint)
+[![Agents](https://img.shields.io/badge/Specialist%20Agents-23%20(Z1--Z18%20%2B%20Y1--Y5)-green.svg)](#-autonomous-agent-fleet-directory-a-to-z)
+[![Security](https://img.shields.io/badge/Security-Zero--Trust%20%2B%20Subprocess%20Sandbox-red.svg)](#-zero-trust-security-iron-dome-z-sentinel)
 [![License](https://img.shields.io/badge/License-Proprietary%20%26%20Confidential-black.svg)](#-copyright--proprietary-legal-notice)
 
-**AxomAI** ([Axom AI](https://www.linkedin.com/company/ai-axom/)) is an advanced, production-grade **Sovereign Artificial General Intelligence (AGI)** enterprise platform. Engineered for mission-critical industrial resilience, deep multimodal analytics, high-finance quantitative modeling, regional economic empowerment, and sovereign defense, AxomAI operates as an autonomous cognitive ecosystem that perceives, reasons, executes, and self-optimizes in real time.
-
-Operating across **25 autonomous specialized agents**, **multi-agent mega syndicates**, a **4-Tier Cognitive Infinite Memory Engine**, an **Autonomous Internet Self-Learning Radar**, a **Proactive Heartbeat Consciousness Loop**, and a **Recursive Code Metamorphosis Hot-Patcher**, AxomAI fuses rigorous mathematical modeling, real-time web telemetry, geospatial radar vision, and zero-trust cybersecurity guardrails into a unified sovereign war room.
+**AxomAI** ([Axom AI](https://www.linkedin.com/company/ai-axom/)) is an **autonomous multi-agent enterprise AI and cognitive research platform**. Engineered for industrial resilience, multimodal document analytics, quantitative financial modeling, regional economic intelligence, and zero-trust defense, AxomAI coordinates **23 specialist agents (`Z1–Z18`, `Y1–Y5`)**, `Z-Sentinel`, multi-agent syndicates, a multi-tier cognitive memory hub (`SQLite WAL` + hybrid neural/lexical vector search), a `Z5 Chronos` background scheduler, and isolated `python -I` subprocess sandboxing into a unified web console.
 
 ---
 
@@ -413,24 +411,23 @@ AxomAI features a real-time, responsive executive command console (`src/axomai/a
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Backend Framework** | Python 3.11+, FastAPI, Uvicorn, AsyncIO |
-| **Database & Vector Store** | PostgreSQL 14+, pgvector, SQLite, DuckDB, Pandas |
-| **Language & Vision Models** | Google Gemini 2.5 / 1.5 Pro, LiteLLM, Vision Transformers |
-| **Document Processing** | PyMuPDF (fitz), Tesseract OCR, python-docx, openpyxl |
-| **Security & Auditing** | Regex PII Redaction, AST Static Analysis, Zero-Trust Sandboxing |
-| **Frontend & UI** | TailwindCSS, Chart.js, Vanilla ES6+ JavaScript, Server-Sent Events (SSE) |
-| **Testing & Quality** | Pytest, Pytest-AsyncIO, Rich Logging, Automated Regression Suites |
+| **Backend Framework** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2, AsyncIO |
+| **Database & Memory** | PostgreSQL (`JSONB`/`JSON`), SQLite (`WAL` + `RLock`), DuckDB, Hybrid Neural/Lexical Vector Search |
+| **Language & Vision Models** | OpenAI (`GPT-4o`) & Google Gemini (with automatic failover, retries, and `30s` timeouts) |
+| **Document & Audio Processing** | PyMuPDF (`pymupdf`), python-docx, python-pptx, openpyxl, ReportLab, `edge-tts` |
+| **Security & Sandboxing** | `Z-Sentinel` PII/Injection Shield, SSRF IP/Redirect Guard, Isolated `python -I` Subprocess Sandbox (`sandbox_runner.py`), Fernet Vault (`AXOMAI_VAULT_KEY`), Fail-Closed API Key Auth |
+| **Frontend & UI** | TailwindCSS, DOMPurify-sanitized Markdown, Vanilla ES6+ JS, Server-Sent Events (SSE), Ops Hub Modal |
+| **Testing & CI** | `unittest` (`tests/`), `compileall`, GitHub Actions CI (`.github/workflows/ci.yml`), Docker & Compose |
 
 ---
 
 ## 🚀 Getting Started & Installation
 
 ### Prerequisites
-- **Python:** Version 3.11 or higher
-- **Database:** PostgreSQL 14+ with `pgvector` extension (Database name: `axomai_agi`)
-- **Operating System:** Windows 10/11, Ubuntu 22.04+, or macOS Sonoma+
+- **Python:** Version 3.11 or higher (or Docker + Docker Compose)
+- **Database:** PostgreSQL 14+ (or SQLite fallback for local/test usage)
 
-### Step-by-Step Setup
+### Step-by-Step Local Setup
 
 ```powershell
 # 1. Clone the repository
@@ -447,14 +444,12 @@ source .venv/bin/activate
 # 3. Install required dependencies
 pip install -r requirements.txt
 
-# 4. Set the PYTHONPATH environment variable
-# On Windows PowerShell:
-$env:PYTHONPATH="src"
-# On Linux/macOS:
-export PYTHONPATH="src"
+# 4. Copy .env.example to .env and configure your keys
+cp .env.example .env
 
-# 5. Launch the Sovereign War Room Studio
-python -m uvicorn axomai.api.app:app --host 127.0.0.1 --port 8080 --reload
+# 5. Launch the Web Panel (or run with Docker: docker compose up --build)
+$env:PYTHONPATH="src"
+python run_panel.py --port 8080
 ```
 
 Open your browser and navigate to:  
@@ -464,22 +459,12 @@ Open your browser and navigate to:
 
 ## 🧪 Running Test Suites
 
-Verify all systems and agent capabilities using the automated regression test suites:
+Verify compilation and run the full automated `unittest` suite (`tests/`):
 
 ```powershell
 $env:PYTHONPATH="src"
-
-# 1. Test Super AGI Core & Cognitive Router
-python scratch/test_super_agi_engine.py
-
-# 2. Test Z18 Vanguard (SEO, AEO & GEO Intelligence Agent)
-python scratch/test_z18_vanguard.py
-
-# 3. Test Y-Series Sovereign Agents
-python scratch/test_y_series_agents.py
-
-# 4. Test Multi-Agent Mega Syndicates
-python scratch/test_all_syndicates.py
+python -m compileall -q src
+python -m unittest discover -s tests -v
 ```
 
 ---

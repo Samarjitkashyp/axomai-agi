@@ -45,115 +45,46 @@ class CapabilityAcquisitionEngine:
                 "message": "Capability already registered in registry."
             }
 
-        # 2. Security scan via AST validation
-        try:
-            tree = ast.parse(python_code)
-        except SyntaxError as e:
+        # 2. Validate AST & execute unit tests in isolated subprocess sandbox
+        from axomai.core.sandbox_runner import run_sandboxed_python
+
+        sandbox_res = run_sandboxed_python(
+            code=python_code,
+            func_name="execute",
+            inputs=list(test_inputs),
+            timeout_seconds=5.0,
+        )
+        if not sandbox_res.get("success"):
+            err = sandbox_res.get("error", "Sandbox validation failed")
+            status = "REJECTED_UNSAFE" if any(k in err for k in ("Disallowed", "Syntax")) else "VALIDATION_FAILED"
             return {
-                "status": "REJECTED_UNSAFE",
+                "status": status,
                 "capability_name": capability_name,
-                "reason": f"Syntax error in synthesized code: {e}"
+                "reason": err,
+                "error": err,
             }
 
-        dangerous_builtins = {
-            "eval", "exec", "compile", "open", "__import__",
-            "globals", "locals", "vars", "getattr", "setattr", "delattr",
-            "__builtins__",
-        }
-        allowed_modules = {"math", "json", "re", "datetime", "typing"}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-                return {
-                    "status": "REJECTED_UNSAFE",
-                    "capability_name": capability_name,
-                    "reason": f"Synthesized code violated security sandbox rule: dunder attribute '{node.attr}'"
-                }
-            if isinstance(node, ast.Name) and node.id in dangerous_builtins:
-                return {
-                    "status": "REJECTED_UNSAFE",
-                    "capability_name": capability_name,
-                    "reason": f"Synthesized code violated security sandbox rule: dangerous builtin '{node.id}'"
-                }
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.split(".")[0] not in allowed_modules:
-                        return {
-                            "status": "REJECTED_UNSAFE",
-                            "capability_name": capability_name,
-                            "reason": f"Synthesized code violated security sandbox rule: blocked import '{alias.name}'"
-                        }
-            if isinstance(node, ast.ImportFrom):
-                if node.level != 0 or not node.module or node.module.split(".")[0] not in allowed_modules:
+        outputs = sandbox_res.get("outputs") or []
+        for i, (res, exp) in enumerate(zip(outputs, expected_outputs)):
+            if isinstance(exp, float) and isinstance(res, (int, float)):
+                if abs(res - exp) > 0.05:
                     return {
-                        "status": "REJECTED_UNSAFE",
+                        "status": "VALIDATION_FAILED",
                         "capability_name": capability_name,
-                        "reason": f"Synthesized code violated security sandbox rule: blocked import '{node.module}'"
+                        "error": f"Unit test #{i+1} discrepancy: expected {exp}, got {res}",
                     }
-
-        # 3. Sandboxed Compilation
-        def _safe_import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
-            if level == 0 and name.split(".")[0] in allowed_modules:
-                return __import__(name, globals, locals, fromlist, level)
-            raise ImportError(f"Module '{name}' blocked in acquisition sandbox.")
-
-        safe_builtins: Dict[str, Any] = {
-            "__import__": _safe_import,
-            "range": range,
-            "len": len,
-            "min": min,
-            "max": max,
-            "sum": sum,
-            "round": round,
-            "abs": abs,
-            "float": float,
-            "int": int,
-            "str": str,
-            "bool": bool,
-            "list": list,
-            "dict": dict,
-            "tuple": tuple,
-            "set": set,
-            "enumerate": enumerate,
-            "zip": zip,
-            "sorted": sorted,
-            "any": any,
-            "all": all,
-            "isinstance": isinstance,
-            "Exception": Exception,
-            "ValueError": ValueError,
-            "TypeError": TypeError,
-            "KeyError": KeyError,
-            "IndexError": IndexError,
-            "ZeroDivisionError": ZeroDivisionError,
-        }
-        scope: Dict[str, Any] = {"__builtins__": safe_builtins}
-
-        try:
-            exec(python_code, scope, scope)
-            if "execute" not in scope or not callable(scope["execute"]):
+            elif res != exp:
                 return {
-                    "status": "COMPILATION_ERROR",
+                    "status": "VALIDATION_FAILED",
                     "capability_name": capability_name,
-                    "reason": "Synthesized code must define callable 'execute(**kwargs)' entrypoint"
+                    "error": f"Unit test #{i+1} discrepancy: expected {exp}, got {res}",
                 }
 
-            handler_func = scope["execute"]
-
-            # 4. Automated Unit Test Verification
-            for i, (inp, exp) in enumerate(zip(test_inputs, expected_outputs)):
-                res = handler_func(**inp)
-                if isinstance(exp, float) and isinstance(res, float):
-                    if abs(res - exp) > 0.05:
-                        raise AssertionError(f"Unit test #{i+1} discrepancy: expected {exp}, got {res}")
-                elif res != exp:
-                    raise AssertionError(f"Unit test #{i+1} discrepancy: expected {exp}, got {res}")
-
-        except Exception as ex:
-            return {
-                "status": "VALIDATION_FAILED",
-                "capability_name": capability_name,
-                "error": str(ex)
-            }
+        def handler_func(**kw: Any) -> Any:
+            r = run_sandboxed_python(code=python_code, func_name="execute", inputs=[kw], timeout_seconds=5.0)
+            if not r.get("success"):
+                raise RuntimeError(r.get("error", "Sandboxed capability execution failed"))
+            return (r.get("outputs") or [None])[0]
 
         # 5. Dynamic Registration into Capability Registry & Self-Model
         cap_def = CapabilityDefinition(

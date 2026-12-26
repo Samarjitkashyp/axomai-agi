@@ -475,7 +475,7 @@ class SemanticGraphMemory:
         import re
 
         vec = [0.0] * dims
-        clean = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower()).strip()
+        clean = re.sub(r"[^\w\s]", " ", (text or "").lower()).strip()
         tokens = [t for t in clean.split() if len(t) >= 2]
         features: List[str] = list(tokens)
         for tok in tokens:

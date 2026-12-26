@@ -189,7 +189,7 @@ def get_system_status(db: Session = Depends(get_db)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
 
-@router.get("/documents")
+@router.get("/documents", dependencies=[Depends(_require_api_key)])
 def list_documents(db: Session = Depends(get_db)):
     """List all documents cached in PostgreSQL"""
     docs = db.query(Document).order_by(desc(Document.created_at)).all()
@@ -213,7 +213,7 @@ def list_documents(db: Session = Depends(get_db)):
         })
     return results
 
-@router.get("/documents/{document_id}")
+@router.get("/documents/{document_id}", dependencies=[Depends(_require_api_key)])
 def get_document_details(document_id: str, db: Session = Depends(get_db)):
     """Fetch complete UDM details for a specific document"""
     try:
@@ -238,7 +238,7 @@ def get_document_details(document_id: str, db: Session = Depends(get_db)):
         "created_at": doc.created_at.isoformat() if doc.created_at else None
     }
 
-@router.get("/documents/{document_id}/raw")
+@router.get("/documents/{document_id}/raw", dependencies=[Depends(_require_api_key)])
 def get_raw_file(document_id: str, db: Session = Depends(get_db)):
     """Serve the raw file (useful for rendering uploaded images)"""
     try:
@@ -262,7 +262,7 @@ def get_raw_file(document_id: str, db: Session = Depends(get_db)):
 
     return FileResponse(doc.file_path, media_type=doc.mime_type, headers=headers)
 
-@router.get("/documents/{document_id}/pages/{page_number}/image")
+@router.get("/documents/{document_id}/pages/{page_number}/image", dependencies=[Depends(_require_api_key)])
 def get_document_page_image(document_id: str, page_number: int, db: Session = Depends(get_db)):
     """Render and serve a specific page of a document as a high-res image (PDF or Image)"""
     try:
@@ -318,7 +318,7 @@ def get_document_page_image(document_id: str, page_number: int, db: Session = De
 
     raise HTTPException(status_code=404, detail="Page image rendering not supported for this file type")
 
-@router.get("/documents/{document_id}/pages/{page_number}/text")
+@router.get("/documents/{document_id}/pages/{page_number}/text", dependencies=[Depends(_require_api_key)])
 def get_document_page_text(document_id: str, page_number: int, db: Session = Depends(get_db)):
     """Fetch structured text and tables for a specific page/sheet"""
     try:
@@ -346,7 +346,7 @@ def get_document_page_text(document_id: str, page_number: int, db: Session = Dep
         "tables": target_page.get("tables", []) if target_page else []
     }
 
-@router.post("/upload")
+@router.post("/upload", dependencies=[Depends(_require_api_key)])
 def upload_file(file: UploadFile = File(...), _: None = Depends(_require_api_key)):
     """Upload a single file, audit with Z Sentinel, parse into UDM with Z1 Alpha, and cache in PostgreSQL"""
     try:
@@ -403,7 +403,7 @@ def upload_file(file: UploadFile = File(...), _: None = Depends(_require_api_key
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
 
-@router.post("/upload-batch")
+@router.post("/upload-batch", dependencies=[Depends(_require_api_key)])
 def upload_batch(files: List[UploadFile] = File(...), _: None = Depends(_require_api_key)):
     """Upload up to 10 files simultaneously with Z Sentinel security inspection & Z1 Alpha indexing"""
     if len(files) > 10:
@@ -462,7 +462,7 @@ def upload_batch(files: List[UploadFile] = File(...), _: None = Depends(_require
         "errors": errors
     }
 
-@router.post("/query")
+@router.post("/query", dependencies=[Depends(_require_api_key)])
 def query_document(req: QueryRequest, db: Session = Depends(get_db), _: None = Depends(_require_api_key)):
     """Execute an evidence-grounded task query on a document"""
     try:
@@ -493,7 +493,7 @@ def _iter_sse_events(event_iter: Any):
         yield f"data: {json.dumps({'type': 'done', 'event': 'done', 'answer': f'Stream processed with recovery: {str(e)}'})}\n\n"
 
 
-@router.post("/query-stream")
+@router.post("/query-stream", dependencies=[Depends(_require_api_key)])
 def query_document_stream(req: QueryRequest, db: Session = Depends(get_db), _: None = Depends(_require_api_key)):
     """Stream an evidence-grounded task query with real-time SSE typewriter tokens"""
     try:
@@ -526,7 +526,7 @@ def query_document_stream(req: QueryRequest, db: Session = Depends(get_db), _: N
         }
     )
 
-@router.post("/research")
+@router.post("/research", dependencies=[Depends(_require_api_key)])
 def execute_research(req: ResearchRequest, _: None = Depends(_require_api_key)):
     """Execute deep web & market research synchronously with Z2 Bravo"""
     if not req.query.strip():
@@ -537,7 +537,7 @@ def execute_research(req: ResearchRequest, _: None = Depends(_require_api_key)):
         doc_id=req.document_id
     )
 
-@router.post("/research-stream")
+@router.post("/research-stream", dependencies=[Depends(_require_api_key)])
 def stream_research(req: ResearchRequest, _: None = Depends(_require_api_key)):
     """Real-time SSE token & source streaming for Z2 Bravo deep web research"""
     if not req.query.strip():
@@ -562,7 +562,7 @@ def stream_research(req: ResearchRequest, _: None = Depends(_require_api_key)):
         }
     )
 
-@router.post("/analytics")
+@router.post("/analytics", dependencies=[Depends(_require_api_key)])
 def execute_analytics(req: AnalyticsRequest, _: None = Depends(_require_api_key)):
     """Execute enterprise database querying, forecasting or what-if simulation with Z3 Echo"""
     if not req.query.strip():
@@ -573,7 +573,7 @@ def execute_analytics(req: AnalyticsRequest, _: None = Depends(_require_api_key)
         doc_id=req.document_id
     )
 
-@router.post("/analytics-stream")
+@router.post("/analytics-stream", dependencies=[Depends(_require_api_key)])
 def stream_analytics(req: AnalyticsRequest, _: None = Depends(_require_api_key)):
     """Real-time SSE token & analytics streaming for Z3 Echo"""
     if not req.query.strip():
@@ -598,8 +598,8 @@ def stream_analytics(req: AnalyticsRequest, _: None = Depends(_require_api_key))
         }
     )
 
-@router.post("/master-stream")
-@router.post("/master/stream")
+@router.post("/master-stream", dependencies=[Depends(_require_api_key)])
+@router.post("/master/stream", dependencies=[Depends(_require_api_key)])
 def stream_master_orchestrator(req: MasterRequest, _: None = Depends(_require_api_key)):
     """
     Unified Autonomous Master Orchestrator SSE Streaming Endpoint.
@@ -639,7 +639,7 @@ def stream_master_orchestrator(req: MasterRequest, _: None = Depends(_require_ap
         }
     )
 
-@router.post("/execute-action")
+@router.post("/execute-action", dependencies=[Depends(_require_api_key)])
 def execute_natural_language_action(
     req: ActionExecutionRequest,
     _: None = Depends(_require_api_key),
@@ -651,7 +651,7 @@ def execute_natural_language_action(
     res = db_connector.execute_approved_action(req.action_id, approved=req.approved)
     return res
 
-@router.post("/mission/plan")
+@router.post("/mission/plan", dependencies=[Depends(_require_api_key)])
 def plan_mission_endpoint(req: MissionPlanRequest):
     """Decompose an ambitious enterprise objective into an autonomous multi-agent roadmap"""
     if not req.goal.strip():
@@ -732,7 +732,7 @@ def get_system_health(db: Session = Depends(get_db)):
         }
     }
 
-@router.post("/audit/{document_id}")
+@router.post("/audit/{document_id}", dependencies=[Depends(_require_api_key)])
 def audit_document(document_id: str, db: Session = Depends(get_db)):
     """Run Smart Spreadsheet Audit on tabular files (XLSX, CSV)"""
     try:
@@ -748,7 +748,7 @@ def audit_document(document_id: str, db: Session = Depends(get_db)):
     from axomai.agents.z1_alpha.tools.code_interpreter import data_engine
     return data_engine.audit_spreadsheet(file_path)
 
-@router.get("/download/generated/{filename}")
+@router.get("/download/generated/{filename}", dependencies=[Depends(_require_api_key)])
 def download_generated_file(filename: str):
     """Serve a newly generated file as an attachment download"""
     safe_filename = _sanitize_filename(filename)
@@ -765,7 +765,7 @@ def download_generated_file(filename: str):
         headers={"Content-Disposition": f'attachment; filename="{safe_filename}"'}
     )
 
-@router.get("/download/vault/{filename}")
+@router.get("/download/vault/{filename}", dependencies=[Depends(_require_api_key)])
 def download_vault_file(filename: str, db: Session = Depends(get_db)):
     """Serve an uploaded or autonomously saved vault file as an attachment download"""
     safe_filename = _sanitize_filename(filename)
@@ -803,7 +803,7 @@ def download_vault_file(filename: str, db: Session = Depends(get_db)):
         headers={"Content-Disposition": f'attachment; filename="{safe_filename}"'}
     )
 
-@router.post("/query-multi")
+@router.post("/query-multi", dependencies=[Depends(_require_api_key)])
 def query_multiple_documents(req: MultiQueryRequest, db: Session = Depends(get_db)):
     """Execute cross-document comparison and synthesis across multiple files"""
     if not req.document_ids:
@@ -830,7 +830,7 @@ def query_multiple_documents(req: MultiQueryRequest, db: Session = Depends(get_d
 
     return result
 
-@router.get("/logs")
+@router.get("/logs", dependencies=[Depends(_require_api_key)])
 def get_task_logs(limit: int = 20, db: Session = Depends(get_db)):
     """Retrieve recent agent task logs and citations from PostgreSQL"""
     logs = db.query(AgentTaskLog).order_by(desc(AgentTaskLog.created_at)).limit(limit).all()
@@ -849,7 +849,7 @@ def get_task_logs(limit: int = 20, db: Session = Depends(get_db)):
         })
     return results
 
-@router.post("/cleanup-all")
+@router.post("/cleanup-all", dependencies=[Depends(_require_api_key)])
 def cleanup_all_session_data(
     db: Session = Depends(get_db),
     _: None = Depends(_require_api_key),
@@ -893,7 +893,7 @@ def cleanup_all_session_data(
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Cleanup failed: {str(e)}")
 
-@router.delete("/documents/{document_id}")
+@router.delete("/documents/{document_id}", dependencies=[Depends(_require_api_key)])
 def delete_document(
     document_id: str,
     db: Session = Depends(get_db),
@@ -925,7 +925,7 @@ def delete_document(
 class ModelSwitchRequest(BaseModel):
     model_name: str
 
-@router.get("/settings/model")
+@router.get("/settings/model", dependencies=[Depends(_require_api_key)])
 def get_active_model():
     """Retrieve current active reasoning model and list available options"""
     return {
@@ -938,7 +938,7 @@ def get_active_model():
         ]
     }
 
-@router.post("/settings/model")
+@router.post("/settings/model", dependencies=[Depends(_require_api_key)])
 def switch_active_model(
     req: ModelSwitchRequest,
     _: None = Depends(_require_api_key),
@@ -954,7 +954,7 @@ def switch_active_model(
 class TranslateRequest(BaseModel):
     text: str
 
-@router.post("/translate/assamese")
+@router.post("/translate/assamese", dependencies=[Depends(_require_api_key)])
 def translate_to_assamese(req: TranslateRequest):
     """Translates any response or analysis into sovereign Assamese using Xetu engine"""
     if not req.text.strip():
@@ -967,7 +967,7 @@ class ExportReportRequest(BaseModel):
     messages: List[Dict[str, Any]]
     format: str = "markdown"
 
-@router.post("/export/report")
+@router.post("/export/report", dependencies=[Depends(_require_api_key)])
 def export_intelligence_report(req: ExportReportRequest):
     """Generates a downloadable structured intelligence report"""
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -1035,39 +1035,39 @@ def export_intelligence_report(req: ExportReportRequest):
             headers={"Content-Disposition": f"attachment; filename=Z1_Alpha_Report_{uuid.uuid4().hex[:6]}.md"}
         )
 
-@router.get("/memory/telemetry")
+@router.get("/memory/telemetry", dependencies=[Depends(_require_api_key)])
 def get_memory_telemetry():
     """Returns 4-tier cognitive memory architecture telemetry."""
     return unified_memory_hub.get_memory_telemetry()
 
-@router.get("/memory/search")
+@router.get("/memory/search", dependencies=[Depends(_require_api_key)])
 def search_memory(query: str = Query(..., min_length=2)):
     """Searches across episodic experiences and semantic knowledge graph."""
     brief = unified_memory_hub.synthesize_cognitive_brief(query)
     return brief
 
-@router.post("/evolution/trigger-learn")
+@router.post("/evolution/trigger-learn", dependencies=[Depends(_require_api_key)])
 def trigger_autonomous_learning(topic: Optional[str] = None):
     """Triggers an autonomous internet self-learning and memory consolidation cycle."""
     cycle_res = continuous_learner.run_learning_cycle(custom_topic=topic)
     return cycle_res
 
-@router.get("/supervision/watchdog")
+@router.get("/supervision/watchdog", dependencies=[Depends(_require_api_key)])
 def get_watchdog_telemetry():
     """Returns real-time agent watchdog and circuit breaker status."""
     return agent_watchdog.get_telemetry()
 
-@router.get("/proactive/pulse")
+@router.get("/proactive/pulse", dependencies=[Depends(_require_api_key)])
 def get_proactive_pulse():
     """Returns heartbeat pulse telemetry and active inner monologue stream."""
     return heartbeat_daemon.get_heartbeat_telemetry()
 
-@router.post("/proactive/pulse")
+@router.post("/proactive/pulse", dependencies=[Depends(_require_api_key)])
 def trigger_proactive_pulse():
     """Manually triggers a cognitive pulse to evaluate environmental signals."""
     return heartbeat_daemon.trigger_pulse()
 
-@router.get("/metamorphosis/telemetry")
+@router.get("/metamorphosis/telemetry", dependencies=[Depends(_require_api_key)])
 def get_metamorphosis_telemetry():
     """Returns code profiler and hot patcher telemetry."""
     return {
@@ -1075,13 +1075,13 @@ def get_metamorphosis_telemetry():
         "patcher": self_patcher.get_patch_telemetry()
     }
 
-@router.post("/swarm/consensus")
+@router.post("/swarm/consensus", dependencies=[Depends(_require_api_key)])
 def execute_swarm_consensus(domains: Optional[List[str]] = None, query: str = "Multi-domain sovereign audit"):
     """Spawns an ephemeral swarm cluster, computes consensus, and purges clones."""
     doms = domains or ["energy", "logistics", "fx_hedging"]
     return swarm_consensus.execute_swarm_mission(doms, query)
 
-@router.get("/agency/vitals")
+@router.get("/agency/vitals", dependencies=[Depends(_require_api_key)])
 async def get_agency_vitals():
     """Returns host system hardware vitals and cache status."""
     vitals = action_runner.get_system_vitals(token_id=capability_guard.master_token)
@@ -1091,7 +1091,7 @@ async def get_agency_vitals():
 # AGI Evaluation Engine & Regression Detection Endpoints
 # =========================================================================
 
-@router.post("/evaluation/run")
+@router.post("/evaluation/run", dependencies=[Depends(_require_api_key)])
 def run_evaluation_benchmark(version: str = "v3.1.0-candidate"):
     """
     Executes standardized AGI benchmark suite across 6 core pillars,
@@ -1106,7 +1106,7 @@ def run_evaluation_benchmark(version: str = "v3.1.0-candidate"):
         "verdict": verdict
     }
 
-@router.get("/evaluation/history")
+@router.get("/evaluation/history", dependencies=[Depends(_require_api_key)])
 async def get_evaluation_history():
     """Returns historical benchmark run records and trajectories."""
     detector = RegressionDetector()
@@ -1119,7 +1119,7 @@ async def get_evaluation_history():
 # Autonomous Background Heartbeat Daemon Controls
 # =========================================================================
 
-@router.post("/proactive/heartbeat/daemon/start")
+@router.post("/proactive/heartbeat/daemon/start", dependencies=[Depends(_require_api_key)])
 async def start_heartbeat_daemon(interval_seconds: float = 60.0):
     """Starts the autonomous cognitive pulse background thread."""
     started = heartbeat_daemon.start_daemon(tick_interval_seconds=interval_seconds)
@@ -1129,7 +1129,7 @@ async def start_heartbeat_daemon(interval_seconds: float = 60.0):
         "thread_alive": heartbeat_daemon.is_running()
     }
 
-@router.post("/proactive/heartbeat/daemon/stop")
+@router.post("/proactive/heartbeat/daemon/stop", dependencies=[Depends(_require_api_key)])
 async def stop_heartbeat_daemon():
     """Stops the autonomous cognitive pulse background thread."""
     stopped = heartbeat_daemon.stop_daemon()
@@ -1138,7 +1138,7 @@ async def stop_heartbeat_daemon():
         "thread_alive": heartbeat_daemon.is_running()
     }
 
-@router.get("/proactive/radar")
+@router.get("/proactive/radar", dependencies=[Depends(_require_api_key)])
 async def get_perception_radar_scan():
     """Scans the real local environment and returns high-fidelity signals."""
     signals = perception_radar.scan_environment()
@@ -1152,7 +1152,7 @@ async def get_perception_radar_scan():
 # Capability Token & RBAC Supervision Endpoints
 # =========================================================================
 
-@router.get("/supervision/capabilities")
+@router.get("/supervision/capabilities", dependencies=[Depends(_require_api_key)])
 async def get_capability_supervision_telemetry():
     """Returns RBAC audit logs and active token status."""
     return {
@@ -1165,17 +1165,17 @@ async def get_capability_supervision_telemetry():
 # Cognitive Core & Introspective Self-Model Endpoints
 # =========================================================================
 
-@router.get("/cognition/state")
+@router.get("/cognition/state", dependencies=[Depends(_require_api_key)])
 async def get_cognitive_state():
     """Returns complete state across Self-Model, World-Model, Beliefs, and Capabilities."""
     return cognitive_core.get_cognitive_status()
 
-@router.post("/cognition/deliberate")
+@router.post("/cognition/deliberate", dependencies=[Depends(_require_api_key)])
 async def trigger_cognitive_deliberation():
     """Executes a full cognitive deliberation cycle: observe -> model -> deliberate goals."""
     return cognitive_core.deliberate_and_act()
 
-@router.post("/cognition/acquire-capability")
+@router.post("/cognition/acquire-capability", dependencies=[Depends(_require_api_key)])
 def acquire_new_capability(
     name: str,
     category: str,
@@ -1205,12 +1205,12 @@ def acquire_new_capability(
 # Autonomous Evolution & Active Research Endpoints
 # =========================================================================
 
-@router.post("/evolution/run-cycle")
+@router.post("/evolution/run-cycle", dependencies=[Depends(_require_api_key)])
 def trigger_self_evolution_cycle():
     """Triggers an autonomous self-evolution cycle with benchmark validation and rollback guard."""
     return evolution_manager.run_self_evolution_cycle()
 
-@router.post("/evolution/active-research")
+@router.post("/evolution/active-research", dependencies=[Depends(_require_api_key)])
 def execute_active_research(topic: str = Query(..., min_length=2)):
     """Conducts autonomous multi-question research on an unknown topic and updates knowledge base."""
     return active_researcher.conduct_active_research(topic)
@@ -1219,7 +1219,7 @@ def execute_active_research(topic: str = Query(..., min_length=2)):
 # Sovereign Apex Command, Relentless Execution & War-Gaming Endpoints
 # =========================================================================
 
-@router.post("/sovereignty/relentless-execute")
+@router.post("/sovereignty/relentless-execute", dependencies=[Depends(_require_api_key)])
 def execute_relentless_mission(goal: str, payload: Optional[Dict[str, Any]] = None):
     """
     Executes a mission using the 'Never-Give-Up' protocol: multi-path adaptation,
@@ -1228,7 +1228,7 @@ def execute_relentless_mission(goal: str, payload: Optional[Dict[str, Any]] = No
     res = relentless_executor.execute_relentlessly(mission_goal=goal, context_payload=payload)
     return res
 
-@router.post("/sovereignty/war-game")
+@router.post("/sovereignty/war-game", dependencies=[Depends(_require_api_key)])
 def simulate_war_game(strategic_goal: str, num_scenarios: int = 5, horizon_days: int = 30):
     """
     Runs Monte Carlo counterfactual simulations across the World Model to select
@@ -1241,7 +1241,7 @@ def simulate_war_game(strategic_goal: str, num_scenarios: int = 5, horizon_days:
     )
     return res
 
-@router.post("/sovereignty/micro-swarm")
+@router.post("/sovereignty/micro-swarm", dependencies=[Depends(_require_api_key)])
 def dispatch_micro_swarm(
     mission_title: str,
     target_count: int = 6,
@@ -1281,7 +1281,7 @@ def dispatch_micro_swarm(
     )
     return res
 
-@router.get("/sovereignty/telemetry")
+@router.get("/sovereignty/telemetry", dependencies=[Depends(_require_api_key)])
 async def get_sovereign_telemetry():
     """Returns deep telemetry across Sovereign Governor, Immunity Shield, Relentless Executor, and Micro-Swarm."""
     return {
@@ -1305,12 +1305,12 @@ async def get_sovereign_telemetry():
 # Autonomous Web Operator & Digital RPA Endpoints
 # =========================================================================
 
-@router.post("/web-operator/navigate")
+@router.post("/web-operator/navigate", dependencies=[Depends(_require_api_key)])
 def web_navigate_and_inspect(url: str = Query(..., min_length=4)):
     """Navigates to URL, parses DOM elements and forms, and checks for 2FA gates."""
     return browser_navigator.navigate_and_inspect(url)
 
-@router.post("/web-operator/fill-form")
+@router.post("/web-operator/fill-form", dependencies=[Depends(_require_api_key)])
 def web_fill_and_submit_form(
     target_url: str,
     action_url: str,
@@ -1326,12 +1326,12 @@ def web_fill_and_submit_form(
         method=method
     )
 
-@router.post("/web-operator/download-document")
+@router.post("/web-operator/download-document", dependencies=[Depends(_require_api_key)])
 def web_download_document(download_url: str, filename: Optional[str] = None):
     """Autonomously downloads a document or data file into storage/downloads/."""
     return browser_navigator.download_document_artifact(download_url=download_url, filename_hint=filename)
 
-@router.get("/web-operator/vault")
+@router.get("/web-operator/vault", dependencies=[Depends(_require_api_key)])
 async def web_vault_list_credentials():
     """Lists authorized web credentials with secrets strictly masked."""
     return {
@@ -1339,7 +1339,7 @@ async def web_vault_list_credentials():
         "audit_trail": credential_vault.get_audit_trail()
     }
 
-@router.post("/web-operator/vault/store")
+@router.post("/web-operator/vault/store", dependencies=[Depends(_require_api_key)])
 def web_vault_store_credential(
     service_id: str,
     service_name: str,
@@ -1357,14 +1357,14 @@ def web_vault_store_credential(
         metadata=metadata
     )
 
-@router.get("/web-operator/gate/pending")
+@router.get("/web-operator/gate/pending", dependencies=[Depends(_require_api_key)])
 async def web_gate_get_pending():
     """Returns pending human-in-the-loop security/2FA gates requiring user approval."""
     return {
         "pending_gates": security_gate_protocol.get_pending_gates()
     }
 
-@router.post("/web-operator/gate/approve")
+@router.post("/web-operator/gate/approve", dependencies=[Depends(_require_api_key)])
 async def web_gate_approve_and_resume(
     gate_id: str,
     otp_token: Optional[str] = None,
@@ -1373,7 +1373,7 @@ async def web_gate_approve_and_resume(
     """Approves a human-in-the-loop gate and resumes autonomous AGI execution."""
     return security_gate_protocol.approve_and_resume_gate(gate_id=gate_id, auth_token_or_confirmation=otp_token)
 
-@router.post("/web-operator/multi-tab-scrape")
+@router.post("/web-operator/multi-tab-scrape", dependencies=[Depends(_require_api_key)])
 def web_multi_tab_scrape(
     mission_title: str = "Cross-Portal Data Extraction",
     portals: Optional[List[Dict[str, str]]] = None
@@ -1403,21 +1403,21 @@ def get_hermes_voice_audio(filename: str):
     return FileResponse(path=str(audio_path), media_type="audio/mpeg", filename=safe_name)
 
 
-@router.post("/voice/synthesize")
+@router.post("/voice/synthesize", dependencies=[Depends(_require_api_key)])
 def synthesize_hermes_voice(text: str = Query(..., min_length=1), language: str = Query("en")):
     """Synthesizes a Z6 Hermes voice script and MP3 audio file."""
     from axomai.agents.z6_hermes.tools.voice_processor import voice_processor
     return voice_processor.prepare_speech_script(text=text, language=language, synthesize_audio=True)
 
 
-@router.get("/chronos/jobs")
+@router.get("/chronos/jobs", dependencies=[Depends(_require_api_key)])
 def list_chronos_jobs():
     """Lists all Z5 Chronos scheduled background jobs."""
     from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler
     return {"jobs": task_scheduler.list_jobs()}
 
 
-@router.post("/chronos/jobs/{job_id}/trigger")
+@router.post("/chronos/jobs/{job_id}/trigger", dependencies=[Depends(_require_api_key)])
 def trigger_chronos_job(job_id: str):
     """Triggers a Z5 Chronos job immediately via the orchestrator executor."""
     from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler

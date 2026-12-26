@@ -44,21 +44,27 @@ class SovereignCredentialVault:
         return Fernet(key)
 
     def _load_vault(self) -> Dict[str, Any]:
-        """Loads and decrypts vault data."""
+        """Loads and decrypts vault data; raises on key mismatch or corruption to prevent overwrite."""
         if not VAULT_DATA_PATH.exists():
             return {}
+        encrypted_data = VAULT_DATA_PATH.read_bytes()
+        if not encrypted_data:
+            return {}
         try:
-            encrypted_data = VAULT_DATA_PATH.read_bytes()
             decrypted_json = self.fernet.decrypt(encrypted_data).decode("utf-8")
             return json.loads(decrypted_json)
-        except Exception:
-            return {}
+        except Exception as exc:
+            raise RuntimeError(
+                "Failed to decrypt credential vault. Check AXOMAI_VAULT_KEY or vault integrity before writing."
+            ) from exc
 
     def _save_vault(self, data: Dict[str, Any]) -> None:
-        """Encrypts and persists vault data."""
+        """Atomically encrypts and persists vault data."""
         serialized = json.dumps(data).encode("utf-8")
         encrypted = self.fernet.encrypt(serialized)
-        VAULT_DATA_PATH.write_bytes(encrypted)
+        tmp_path = VAULT_DATA_PATH.with_suffix(".tmp")
+        tmp_path.write_bytes(encrypted)
+        tmp_path.replace(VAULT_DATA_PATH)
 
     def store_credential(
         self,

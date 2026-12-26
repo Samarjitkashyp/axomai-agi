@@ -39,6 +39,19 @@ class CodeSandbox:
                 "exit_code": 1
             }
 
+        import os
+        if os.getenv("AXOMAI_ALLOW_UNSAFE_CODE_EXEC") != "true":
+            from axomai.core.sandbox_runner import validate_python_ast
+            try:
+                validate_python_ast(code_snippet)
+            except (SyntaxError, ValueError) as exc:
+                return {
+                    "success": False,
+                    "stdout": "",
+                    "stderr": f"Sandbox AST policy blocked execution: {exc}",
+                    "exit_code": 1,
+                }
+
         # Create temporary script file
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as tmp:
             tmp.write(code_snippet)
@@ -46,14 +59,16 @@ class CodeSandbox:
 
         import time
         start_t = time.perf_counter()
+        minimal_env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
 
         try:
-            # Run in active virtual environment python
+            # Run in isolated python subprocess with stripped environment
             res = subprocess.run(
-                [sys.executable, tmp_path],
+                [sys.executable, "-I", tmp_path],
                 capture_output=True,
                 text=True,
-                timeout=self.timeout_seconds
+                timeout=self.timeout_seconds,
+                env=minimal_env,
             )
             elapsed_ms = round((time.perf_counter() - start_t) * 1000, 2)
 

@@ -154,8 +154,11 @@ class MissionVerifier:
             else:
                 missing_criteria.append("sentinel_grounding_verified")
                 feedback_notes.append(f"Z Sentinel grounding confidence below threshold: {grounding_score}%")
-        except Exception:
-            criteria_met.append("sentinel_fallback_accepted")
+        except Exception as exc:
+            missing_criteria.append("sentinel_grounding_verified")
+            feedback_notes.append(
+                f"Z Sentinel verification unavailable ({exc}); high-risk task remains blocked."
+            )
 
         # 3b. Epistemic Truth & Mathematical Consistency Verification
         math_ok, math_diag = self._verify_mathematical_consistency(clean_text)

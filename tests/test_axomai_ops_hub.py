@@ -64,15 +64,17 @@ class TestAxomAIOpsHubAndLiveExecution(unittest.TestCase):
             self.assertEqual(offline["ofac_sdn_status"], "UNVERIFIED_REQUIRES_MANUAL_CHECK")
 
     def test_ops_hub_endpoints_and_index_ui_present(self) -> None:
-        with TestClient(app) as client:
-            jobs_resp = client.get("/api/chronos/jobs")
-            self.assertEqual(jobs_resp.status_code, 200)
-            self.assertIn("jobs", jobs_resp.json())
+        import os
+        with patch.dict(os.environ, {"AXOMAI_API_KEY": ""}, clear=False):
+            with TestClient(app) as client:
+                jobs_resp = client.get("/api/chronos/jobs")
+                self.assertEqual(jobs_resp.status_code, 200)
+                self.assertIn("jobs", jobs_resp.json())
 
-            dash = client.get("/")
-            self.assertEqual(dash.status_code, 200)
-            self.assertIn("ops-hub-modal", dash.text)
-            self.assertIn("synthesizeHermesAudio", dash.text)
+                dash = client.get("/")
+                self.assertEqual(dash.status_code, 200)
+                self.assertIn("ops-hub-modal", dash.text)
+                self.assertIn("synthesizeHermesAudio", dash.text)
 
 
 if __name__ == "__main__":

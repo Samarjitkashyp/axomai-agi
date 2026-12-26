@@ -13,7 +13,11 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY src ./src
 COPY run_panel.py .
 
-RUN mkdir -p /app/storage
+RUN adduser --disabled-password --gecos "" axomai && \
+    mkdir -p /app/storage && \
+    chown -R axomai:axomai /app
+
+USER axomai
 
 EXPOSE 8080
 

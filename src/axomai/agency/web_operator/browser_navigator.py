@@ -282,12 +282,42 @@ class AutonomousBrowserNavigator:
         Autonomously downloads a document or data file from the web into storage/downloads/.
         """
         now = datetime.now(timezone.utc).isoformat()
-        clean_name = filename_hint or download_url.split("/")[-1].split("?")[0] or f"doc_{int(time.time())}.dat"
-        dest_path = DOWNLOADS_DIR / clean_name
+        raw_name = filename_hint or download_url.split("/")[-1].split("?")[0] or f"doc_{int(time.time())}.dat"
+        if filename_hint and (".." in filename_hint or "/" in filename_hint or "\\" in filename_hint or filename_hint.startswith(".")):
+            return {
+                "download_url": download_url,
+                "status": "INVALID_FILENAME",
+                "error": "Path traversal or hidden filename blocked",
+                "timestamp": now,
+            }
+        clean_name = Path(raw_name.replace("\\", "/")).name.replace('"', "").replace("\r", "").replace("\n", "")
+        if not clean_name or clean_name in (".", "..") or clean_name.startswith("."):
+            return {
+                "download_url": download_url,
+                "status": "INVALID_FILENAME",
+                "error": "Invalid filename_hint",
+                "timestamp": now,
+            }
+        resolved_root = DOWNLOADS_DIR.resolve()
+        dest_path = (resolved_root / clean_name).resolve()
+        if not dest_path.is_relative_to(resolved_root):
+            return {
+                "download_url": download_url,
+                "status": "INVALID_FILENAME",
+                "error": "Path traversal blocked",
+                "timestamp": now,
+            }
 
-        # Mock download handler
-        if download_url.startswith("http://test.local") or download_url.startswith("mock://"):
-            dest_path.write_text("Mock downloaded tariff / invoice report content", encoding="utf-8")
+        if not download_url.startswith(("http://", "https://")):
+            return {
+                "download_url": download_url,
+                "status": "UNSUPPORTED_SCHEME",
+                "error": f"Unsupported URL scheme for '{download_url}'. Only http:// and https:// are permitted.",
+                "timestamp": now,
+            }
+
+        if download_url.startswith("http://test.local"):
+            dest_path.write_text("Test local tariff / invoice report content", encoding="utf-8")
             return {
                 "download_url": download_url,
                 "local_file_path": str(dest_path),

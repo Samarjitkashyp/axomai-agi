@@ -571,12 +571,17 @@ class Z4NexusAgent:
                 "vitals": vitals,
                 "tools_used": ["computer_operator", "host_process_manager"]
             }
+            cmd_section = (
+                "**Command Execution Output:**\n```\n" + (cmd_res["stdout"] or cmd_res["stderr"]) + "\n```"
+                if cmd_res
+                else "Workspace ready for autonomous operations."
+            )
             full_answer = (
                 f"### 💻 Workspace Vitals & Host Operator\n\n"
                 f"- **Active Dev Ports:** `{vitals['active_dev_ports']}`\n"
                 f"- **Python:** `{vitals['python_executable']}`\n"
                 f"- **Node:** `{'Ready' if vitals['node_available'] else 'Not Found'}` | **Git:** `{'Ready' if vitals['git_available'] else 'Not Found'}`\n\n"
-                f"{('**Command Execution Output:**\n```\n' + (cmd_res['stdout'] or cmd_res['stderr']) + '\n```') if cmd_res else 'Workspace ready for autonomous operations.'}"
+                f"{cmd_section}"
             )
             for chunk in full_answer.split("\n\n"):
                 yield {"type": "token", "content": chunk + "\n\n"}

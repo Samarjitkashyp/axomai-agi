@@ -20,25 +20,24 @@ class TestAxomAILiveFeeds(unittest.TestCase):
 
     def test_z16_ais_live_mock_and_offline_fallback(self) -> None:
         tracker = MaritimeAISTracker()
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("AISSTREAM_API_KEY", None)
+        with patch.object(tracker, "_fetch_live_ais_telemetry", return_value=None):
             offline = tracker.track_vessel_telemetry("test_brahmaputra_barge")
             self.assertEqual(offline["telemetry_source"], "SYNTHESIZED_BASELINE")
 
         live_payload = {
-            "mmsi": "419000123",
+            "mmsi": "230985490",
             "name": "MV ASSAM TRADER",
             "speed_over_ground_knots": 16.4,
             "course_over_ground_deg": 180.0,
-            "latitude": 26.18,
-            "longitude": 91.74,
-            "telemetry_source": "AISSTREAM_LIVE",
+            "latitude": 60.15,
+            "longitude": 24.92,
+            "telemetry_source": "DIGITRAFFIC_OPEN_AIS_LIVE",
         }
-        with patch.object(tracker, "_fetch_aisstream_live", return_value=live_payload):
-            live = tracker.track_vessel_telemetry("419000123")
-            self.assertEqual(live["telemetry_source"], "AISSTREAM_LIVE")
+        with patch.object(tracker, "_fetch_live_ais_telemetry", return_value=live_payload):
+            live = tracker.track_vessel_telemetry("230985490")
+            self.assertEqual(live["telemetry_source"], "DIGITRAFFIC_OPEN_AIS_LIVE")
             self.assertEqual(live["vessel_name"], "MV ASSAM TRADER")
-            self.assertEqual(live["coordinates"], {"lat": 26.18, "lon": 91.74})
+            self.assertEqual(live["coordinates"], {"lat": 60.15, "lon": 24.92})
 
     def test_z13_agmarknet_live_merge_and_fallback(self) -> None:
         mt = MandiTracker()

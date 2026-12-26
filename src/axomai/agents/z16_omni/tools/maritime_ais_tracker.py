@@ -4,10 +4,8 @@ Decodes vessel Automatic Identification System (AIS) transponder feeds to calcul
 ETA drift, and maritime chokepoint transit delays.
 """
 
-import asyncio
 import datetime
 import hashlib
-import json
 import os
 from typing import Dict, Any, List, Optional
 
@@ -66,59 +64,72 @@ class MaritimeAISTracker:
             "destination_port": "Global Destination Hub",
             "scheduled_eta": sched.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "projected_eta": proj.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "telemetry_source": "SYNTHESIZED_BASELINE" if not os.getenv("AISSTREAM_API_KEY") else "AISSTREAM_CONFIGURED",
+            "telemetry_source": "SYNTHESIZED_BASELINE",
         }
 
-    def _fetch_aisstream_live(self, mmsi: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Attempts a short-lived WebSocket snapshot from aisstream.io when AISSTREAM_API_KEY is set."""
-        api_key = os.getenv("AISSTREAM_API_KEY", "").strip()
-        if not api_key:
-            return None
-
-        async def _poll() -> Optional[Dict[str, Any]]:
-            try:
-                import websockets
-            except ImportError:
-                return None
-
-            sub_msg: Dict[str, Any] = {
-                "APIKey": api_key,
-                "BoundingBoxes": [[[-90, -180], [90, 180]]],
-                "FilterMessageTypes": ["PositionReport"],
-            }
-            if mmsi:
-                sub_msg["FiltersShipMMSI"] = [str(mmsi)]
-
-            try:
-                async with websockets.connect("wss://stream.aisstream.io/v0/stream", open_timeout=4) as ws:
-                    await ws.send(json.dumps(sub_msg))
-                    raw = await asyncio.wait_for(ws.recv(), timeout=4.0)
-                    msg = json.loads(raw)
-                    meta = msg.get("MetaData", {})
-                    report = msg.get("Message", {}).get("PositionReport", {})
-                    if not report and not meta:
-                        return None
-                    return {
-                        "mmsi": str(meta.get("MMSI") or mmsi or ""),
-                        "name": (meta.get("ShipName") or "LIVE AIS VESSEL").strip(),
-                        "speed_over_ground_knots": float(report.get("Sog") or 14.0),
-                        "course_over_ground_deg": float(report.get("Cog") or 0.0),
-                        "latitude": meta.get("latitude"),
-                        "longitude": meta.get("longitude"),
-                        "telemetry_source": "AISSTREAM_LIVE",
-                        "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    }
-            except Exception:
-                return None
-
+    def _fetch_live_ais_telemetry(self, mmsi: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """
+        Fetches live AIS telemetry without requiring hardware:
+        1) Global VesselAPI REST endpoint when VESSEL_API_KEY is set.
+        2) Digitraffic Fintraffic open-data AIS API (zero API key required) when MMSI is provided.
+        """
         try:
-            return asyncio.run(_poll())
-        except RuntimeError:
+            import httpx
+        except ImportError:
             return None
+
+        vessel_api_key = os.getenv("VESSEL_API_KEY", "").strip()
+        if vessel_api_key and mmsi:
+            try:
+                with httpx.Client(timeout=4.0, headers={"Authorization": f"Bearer {vessel_api_key}"}) as client:
+                    resp = client.get(f"https://api.vesselapi.com/v1/vessel/{mmsi}/position")
+                    if resp.status_code == 200:
+                        data = resp.json().get("data") or resp.json()
+                        if data and (data.get("latitude") is not None or data.get("sog") is not None):
+                            return {
+                                "mmsi": str(data.get("mmsi") or mmsi),
+                                "name": (data.get("name") or "LIVE VESSEL").strip(),
+                                "speed_over_ground_knots": float(data.get("sog") or 14.0),
+                                "course_over_ground_deg": float(data.get("cog") or 0.0),
+                                "latitude": data.get("latitude"),
+                                "longitude": data.get("longitude"),
+                                "telemetry_source": "VESSELAPI_LIVE",
+                                "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                            }
+            except Exception:
+                pass
+
+        if mmsi:
+            try:
+                headers = {
+                    "Accept-Encoding": "gzip",
+                    "Digitraffic-User": "AxomAI-AGI/1.0 (https://github.com/Samarjitkashyp/axomai-agi)",
+                }
+                with httpx.Client(timeout=4.0, headers=headers) as client:
+                    resp = client.get(f"https://meri.digitraffic.fi/api/ais/v1/locations?mmsi={mmsi}")
+                    if resp.status_code == 200:
+                        features = resp.json().get("features") or []
+                        if features:
+                            feat = features[0]
+                            coords = (feat.get("geometry") or {}).get("coordinates") or []
+                            props = feat.get("properties") or {}
+                            return {
+                                "mmsi": str(feat.get("mmsi") or mmsi),
+                                "speed_over_ground_knots": float(props.get("sog") or 14.0),
+                                "course_over_ground_deg": float(props.get("cog") or 0.0),
+                                "longitude": coords[0] if len(coords) > 0 else None,
+                                "latitude": coords[1] if len(coords) > 1 else None,
+                                "telemetry_source": "DIGITRAFFIC_OPEN_AIS_LIVE",
+                                "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                            }
+            except Exception:
+                pass
+
+        return None
 
     def track_vessel_telemetry(self, vessel_id: str = "msc_assam_express") -> Dict[str, Any]:
         """
-        Retrieves real-time AIS telemetry (live aisstream.io when AISSTREAM_API_KEY is set,
+        Retrieves real-time AIS telemetry (VesselAPI / Digitraffic open AIS when reachable,
         otherwise deterministic baseline), computes delay variance and bunker fuel burn rate.
         """
         v_key = vessel_id.lower().replace(" ", "_")
@@ -129,7 +140,7 @@ class MaritimeAISTracker:
             vessel = self.synthesize_vessel(vessel_id)
             self.vessel_fleet[v_key] = vessel
 
-        live = self._fetch_aisstream_live(mmsi=vessel.get("mmsi") if vessel_id.isdigit() else None)
+        live = self._fetch_live_ais_telemetry(mmsi=vessel.get("mmsi") if vessel_id.isdigit() else None)
         if live:
             vessel.update({k: v for k, v in live.items() if v is not None})
 

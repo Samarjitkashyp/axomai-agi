@@ -437,21 +437,72 @@ class SemanticGraphMemory:
 
         return None
 
+    @staticmethod
+    def _embed_text(text: str, dims: int = 128) -> List[float]:
+        """Generates an L2-normalized 128-dim hybrid word + character-trigram semantic vector."""
+        import hashlib
+        import math
+        import re
+
+        vec = [0.0] * dims
+        clean = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower()).strip()
+        tokens = [t for t in clean.split() if len(t) >= 2]
+        features: List[str] = list(tokens)
+        for tok in tokens:
+            if len(tok) >= 3:
+                for i in range(len(tok) - 2):
+                    features.append(tok[i:i + 3])
+        if not features:
+            return vec
+        for feat in features:
+            digest = hashlib.sha256(feat.encode("utf-8")).digest()
+            idx = int.from_bytes(digest[:2], "big") % dims
+            sign = 1.0 if (digest[2] & 1) == 0 else -1.0
+            vec[idx] += sign
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm > 0:
+            vec = [v / norm for v in vec]
+        return vec
+
+    @staticmethod
+    def _cosine_sim(a: List[float], b: List[float]) -> float:
+        return sum(x * y for x, y in zip(a, b))
+
     def search_knowledge(self, keyword: str, limit: int = 5, active_only: bool = True) -> List[Dict[str, Any]]:
-        """Searches across entities and facts matching the keyword."""
-        kw = f"%{keyword.lower()}%"
-        status_filter = "AND epistemic_status NOT IN ('SUPERSEDED', 'REFUTED')" if active_only else ""
+        """Hybrid lexical + vector cosine similarity search across semantic triples."""
+        status_filter = "WHERE epistemic_status NOT IN ('SUPERSEDED', 'REFUTED')" if active_only else ""
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(f"""
-                SELECT subject_name, predicate, object_name, confidence, source_ref, epistemic_status, valid_from, valid_to 
-                FROM semantic_triples 
-                WHERE (LOWER(subject_name) LIKE ? OR LOWER(predicate) LIKE ? OR LOWER(object_name) LIKE ?)
-                  {status_filter}
+                SELECT subject_name, predicate, object_name, confidence, source_ref, epistemic_status, valid_from, valid_to
+                FROM semantic_triples
+                {status_filter}
                 ORDER BY confidence DESC, created_at DESC
-                LIMIT ?
-            """, (kw, kw, kw, limit))
-            return [dict(r) for r in cursor.fetchall()]
+                LIMIT 250
+            """)
+            rows = [dict(r) for r in cursor.fetchall()]
+
+        if not rows:
+            return []
+
+        q_lower = (keyword or "").lower().strip()
+        q_tokens = [t for t in q_lower.split() if len(t) >= 2]
+        q_vec = self._embed_text(q_lower)
+
+        scored: List[tuple] = []
+        for row in rows:
+            doc_text = f"{row['subject_name']} {row['predicate']} {row['object_name']}".lower()
+            lexical_hits = sum(1 for t in q_tokens if t in doc_text)
+            lexical_score = (lexical_hits / max(1, len(q_tokens))) if q_tokens else 0.0
+            vec_score = max(0.0, self._cosine_sim(q_vec, self._embed_text(doc_text)))
+            hybrid_score = (0.55 * vec_score) + (0.45 * lexical_score)
+            if hybrid_score > 0.05 or (q_lower and q_lower in doc_text):
+                row_out = dict(row)
+                row_out["similarity_score"] = round(hybrid_score, 4)
+                scored.append((hybrid_score, float(row.get("confidence", 1.0)), row_out))
+
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in scored[:limit]]
 
     def get_stats(self) -> Dict[str, Any]:
         with self._get_connection() as conn:

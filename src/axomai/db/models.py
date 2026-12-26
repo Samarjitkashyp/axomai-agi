@@ -1,9 +1,11 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Integer, BigInteger, Text, DateTime, ForeignKey, Index
+from sqlalchemy import Column, String, Integer, BigInteger, Text, DateTime, ForeignKey, Index, JSON
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 from axomai.db.session import Base
+
+JSON_VARIANT = JSON().with_variant(JSONB(), "postgresql")
 
 def utc_now():
     return datetime.now(timezone.utc)
@@ -20,11 +22,11 @@ class Document(Base):
     file_hash = Column(String(64), nullable=False, unique=True, index=True) # SHA256
     page_count = Column(Integer, default=1)
     
-    # Unified Document Model (Full structured AST in JSONB)
-    udm_data = Column(JSONB, nullable=True)
+    # Unified Document Model (Full structured AST in JSONB/JSON)
+    udm_data = Column(JSON_VARIANT, nullable=True)
     
     # General extracted metadata (author, created date, sheet names, etc.)
-    metadata_ = Column("metadata", JSONB, default=dict)
+    metadata_ = Column("metadata", JSON_VARIANT, default=dict)
     
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
@@ -47,7 +49,7 @@ class DocumentChunk(Base):
     content = Column(Text, nullable=False)
     
     # Specific attributes (section title, bbox coordinates, table headers)
-    chunk_metadata = Column(JSONB, default=dict)
+    chunk_metadata = Column(JSON_VARIANT, default=dict)
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
     document = relationship("Document", back_populates="chunks")
@@ -76,8 +78,8 @@ class AgentTaskLog(Base):
     
     user_query = Column(Text, nullable=False)
     task_type = Column(String(100), nullable=True) # SUMMARY, DATA_ANALYSIS, TABLE_EXTRACT, etc.
-    tools_used = Column(JSONB, default=list) # List of tools executed with timestamps
-    evidence = Column(JSONB, default=list) # List of sources (page_number, snippet, table_id)
+    tools_used = Column(JSON_VARIANT, default=list) # List of tools executed with timestamps
+    evidence = Column(JSON_VARIANT, default=list) # List of sources (page_number, snippet, table_id)
     response = Column(Text, nullable=False)
     
     created_at = Column(DateTime(timezone=True), default=utc_now)

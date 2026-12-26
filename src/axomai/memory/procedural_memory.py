@@ -159,55 +159,26 @@ class ProceduralMemory:
             return {"error": f"Skill '{skill_name_or_id}' not found in procedural memory", "success": False}
 
         code = row["code_snippet"]
-        scope = {}
-        try:
-            # AST validation before sandboxed execution: block dunder access & dangerous calls
-            tree = ast.parse(code, mode="exec")
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-                    raise ValueError(f"Disallowed dunder attribute access: '{node.attr}'")
-                if isinstance(node, ast.Name) and node.id in {"eval", "exec", "compile", "open", "__import__", "globals", "locals", "vars", "getattr", "setattr", "delattr"}:
-                    raise ValueError(f"Disallowed builtin reference: '{node.id}'")
+        from axomai.core.sandbox_runner import run_sandboxed_python
 
-            # Safe execution sandbox for pure mathematical/analytical python functions
-            def _safe_import(name, *args, **kwargs):
-                allowed = {"math", "json", "re", "datetime", "typing"}
-                if name in allowed:
-                    return __import__(name, *args, **kwargs)
-                raise ImportError(f"Import of module '{name}' is restricted by sovereign sandbox policy.")
-
-            safe_builtins = {
-                "__import__": _safe_import,
-                "math": __import__("math"),
-                "range": range,
-                "len": len,
-                "min": min,
-                "max": max,
-                "sum": sum,
-                "round": round,
-                "abs": abs,
-                "float": float,
-                "int": int,
-                "str": str,
-                "list": list,
-                "dict": dict,
-                "isinstance": isinstance
-            }
-            exec(code, {"__builtins__": safe_builtins}, scope)
-            if "execute" not in scope:
-                return {"error": "Skill code missing 'execute' entrypoint", "success": False}
-
-            result = scope["execute"](**kwargs)
-            self._record_telemetry(row["skill_id"], success=True)
-            return {
-                "skill_id": row["skill_id"],
-                "skill_name": row["skill_name"],
-                "result": result,
-                "success": True
-            }
-        except Exception as e:
+        sandbox_res = run_sandboxed_python(
+            code=code,
+            func_name="execute",
+            inputs=[kwargs],
+            timeout_seconds=5.0,
+        )
+        if not sandbox_res.get("success"):
             self._record_telemetry(row["skill_id"], success=False)
-            return {"error": str(e), "success": False}
+            return {"error": sandbox_res.get("error", "Sandbox execution failed"), "success": False}
+
+        outputs = sandbox_res.get("outputs") or [None]
+        self._record_telemetry(row["skill_id"], success=True)
+        return {
+            "skill_id": row["skill_id"],
+            "skill_name": row["skill_name"],
+            "result": outputs[0],
+            "success": True,
+        }
 
     def _record_telemetry(self, skill_id: str, success: bool) -> None:
         now = datetime.now(timezone.utc).isoformat()

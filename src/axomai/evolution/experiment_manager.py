@@ -201,110 +201,46 @@ class ExperimentManager:
         expected: List[Any],
         iterations: int = 5
     ) -> Dict[str, Any]:
-        """Runs isolated execution over multiple iterations to compute statistical performance."""
-        # Validate AST syntax and enforce security sandbox
-        try:
-            tree = ast.parse(code)
-            _dangerous_builtins = {
-                "eval", "exec", "compile", "open", "__import__",
-                "globals", "locals", "vars", "getattr", "setattr", "delattr",
-                "__builtins__",
-            }
-            _allowed_modules = {"math", "json", "re", "datetime", "typing"}
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-                    raise ValueError(f"Blocked dunder attribute access: {node.attr}")
-                if isinstance(node, ast.Name) and node.id in _dangerous_builtins:
-                    raise ValueError(f"Blocked dangerous builtin: {node.id}")
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name.split(".")[0] not in _allowed_modules:
-                            raise ValueError(f"Blocked import of module: {alias.name}")
-                if isinstance(node, ast.ImportFrom):
-                    if node.level != 0 or not node.module or node.module.split(".")[0] not in _allowed_modules:
-                        raise ValueError(f"Blocked import from module: {node.module}")
-        except (SyntaxError, ValueError):
+        """Runs isolated subprocess execution over multiple iterations to compute statistical performance."""
+        from axomai.core.sandbox_runner import run_sandboxed_python
+
+        repeated_inputs = list(inputs) * max(1, iterations)
+        res_pkg = run_sandboxed_python(
+            code=code,
+            func_name=func_name or "execute",
+            inputs=repeated_inputs,
+            timeout_seconds=8.0,
+        )
+        if not res_pkg.get("success"):
             return {
                 "latencies_ms": [999.0],
                 "mean_latency_ms": 999.0,
                 "std_latency_ms": 0.0,
                 "accuracy_pct": 0.0,
-                "passed_all_tests": False
+                "passed_all_tests": False,
             }
 
-        def _safe_import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
-            if level == 0 and name.split(".")[0] in {"math", "json", "re", "datetime", "typing"}:
-                return __import__(name, globals, locals, fromlist, level)
-            raise ImportError(f"Import of module '{name}' is restricted by sovereign sandbox policy.")
+        outputs = res_pkg.get("outputs") or []
+        raw_latencies = res_pkg.get("latencies_ms") or [0.1]
+        n_inp = max(1, len(inputs))
+        latencies = [
+            round(sum(raw_latencies[i * n_inp:(i + 1) * n_inp]), 3)
+            for i in range(max(1, iterations))
+        ]
 
-        safe_builtins: Dict[str, Any] = {
-            "__import__": _safe_import,
-            "range": range,
-            "len": len,
-            "min": min,
-            "max": max,
-            "sum": sum,
-            "round": round,
-            "abs": abs,
-            "float": float,
-            "int": int,
-            "str": str,
-            "bool": bool,
-            "list": list,
-            "dict": dict,
-            "tuple": tuple,
-            "set": set,
-            "enumerate": enumerate,
-            "zip": zip,
-            "sorted": sorted,
-            "any": any,
-            "all": all,
-            "isinstance": isinstance,
-            "Exception": Exception,
-            "ValueError": ValueError,
-            "TypeError": TypeError,
-            "KeyError": KeyError,
-            "IndexError": IndexError,
-            "ZeroDivisionError": ZeroDivisionError,
-        }
-        local_scope: Dict[str, Any] = {"__builtins__": safe_builtins}
-        try:
-            exec(code, local_scope, local_scope)
-            func = local_scope.get(func_name) or local_scope.get("execute")
-            if not callable(func):
-                return {"latencies_ms": [999.0], "mean_latency_ms": 999.0, "std_latency_ms": 0.0, "accuracy_pct": 0.0, "passed_all_tests": False}
-        except Exception:
-            return {"latencies_ms": [999.0], "mean_latency_ms": 999.0, "std_latency_ms": 0.0, "accuracy_pct": 0.0, "passed_all_tests": False}
-
-        # Warmup
-        try:
-            if inputs:
-                func(**inputs[0])
-        except Exception:
-            pass
-
-        latencies = []
         correct_count = 0
-        total_tests = len(inputs) * iterations
-
-        for _ in range(iterations):
-            t_start = time.perf_counter()
-            for idx, inp in enumerate(inputs):
-                try:
-                    res = func(**inp)
-                    if expected and idx < len(expected):
-                        exp = expected[idx]
-                        if isinstance(exp, float) and isinstance(res, (int, float)):
-                            if abs(res - exp) < 0.05:
-                                correct_count += 1
-                        elif res == exp:
-                            correct_count += 1
-                    else:
+        total_tests = len(inputs) * max(1, iterations)
+        for idx, res in enumerate(outputs):
+            exp_idx = idx % n_inp
+            if expected and exp_idx < len(expected):
+                exp = expected[exp_idx]
+                if isinstance(exp, float) and isinstance(res, (int, float)):
+                    if abs(res - exp) < 0.05:
                         correct_count += 1
-                except Exception:
-                    pass
-            t_end = time.perf_counter()
-            latencies.append(round((t_end - t_start) * 1000.0, 3))
+                elif res == exp:
+                    correct_count += 1
+            else:
+                correct_count += 1
 
         mean_lat = round(sum(latencies) / len(latencies), 3)
         var = sum((x - mean_lat)**2 for x in latencies) / max(1, len(latencies) - 1)
@@ -316,7 +252,7 @@ class ExperimentManager:
             "mean_latency_ms": mean_lat,
             "std_latency_ms": std_lat,
             "accuracy_pct": acc_pct,
-            "passed_all_tests": acc_pct >= 99.0
+            "passed_all_tests": acc_pct >= 99.0,
         }
 
     def _synthesize_candidate_variants(self, target: EvolutionTarget) -> List[CandidateResult]:

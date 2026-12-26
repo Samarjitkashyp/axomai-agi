@@ -1,4 +1,5 @@
 import os
+import time
 from typing import Optional, List, Dict, Any
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -9,7 +10,7 @@ load_dotenv()
 class LLMBrain:
     """
     Central LLM Client for AxomAI Agents.
-    Defaults to OpenAI GPT-4o for document reasoning, table synthesis, and multi-doc analysis.
+    Supports OpenAI and Google Gemini with automatic failover, retries, timeouts, and usage telemetry.
     """
     def __init__(self, model_name: str = "gpt-4o"):
         self.model_name = model_name
@@ -17,9 +18,16 @@ class LLMBrain:
         self.gemini_key = os.getenv("GEMINI_API_KEY")
         self.openai_client: Optional[OpenAI] = None
         self.gemini_client = None
+        self.last_error: Optional[str] = None
+        self.usage_stats: Dict[str, int] = {
+            "requests": 0,
+            "failovers": 0,
+            "errors": 0,
+            "estimated_tokens": 0,
+        }
 
         if self.openai_key:
-            self.openai_client = OpenAI(api_key=self.openai_key)
+            self.openai_client = OpenAI(api_key=self.openai_key, timeout=30.0)
 
         if self.gemini_key:
             try:
@@ -34,9 +42,36 @@ class LLMBrain:
 
     @property
     def is_available(self) -> bool:
-        if self.model_name.startswith("gemini"):
-            return self.gemini_client is not None
-        return self.openai_client is not None
+        return self.gemini_client is not None or self.openai_client is not None
+
+    def _call_provider(
+        self,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        if model.startswith("gemini"):
+            if not self.gemini_client:
+                raise RuntimeError("GEMINI_API_KEY not configured or google-genai client unavailable")
+            full_prompt = f"{system_prompt}\n\n{user_prompt}"
+            response = self.gemini_client.models.generate_content(model=model, contents=full_prompt)
+            return response.text or ""
+
+        if not self.openai_client:
+            raise RuntimeError("OPENAI_API_KEY not configured")
+        response = self.openai_client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=30.0,
+        )
+        return response.choices[0].message.content or ""
 
     def generate(
         self,
@@ -47,41 +82,35 @@ class LLMBrain:
         model_override: Optional[str] = None
     ) -> str:
         """
-        Generate grounded reasoning from LLM.
+        Generate grounded reasoning from LLM with exponential backoff retry and provider failover.
         """
         active_model = model_override or self.model_name
+        self.last_error = None
+        self.usage_stats["requests"] += 1
 
-        # --- GOOGLE GEMINI PATH ---
-        if active_model.startswith("gemini"):
-            if not self.gemini_client:
-                return "[Error: GEMINI_API_KEY not configured or google-genai client unavailable]"
-            try:
-                full_prompt = f"{system_prompt}\n\n{user_prompt}"
-                response = self.gemini_client.models.generate_content(
-                    model=active_model,
-                    contents=full_prompt,
-                )
-                return response.text or ""
-            except Exception as e:
-                return f"[Gemini Inference Error: {str(e)}]"
+        candidates = [active_model]
+        if active_model.startswith("gemini") and self.openai_client:
+            candidates.append("gpt-4o")
+        elif not active_model.startswith("gemini") and self.gemini_client:
+            candidates.append("gemini-2.5-flash")
 
-        # --- OPENAI PATH ---
-        if not self.openai_client:
-            return "[Error: OPENAI_API_KEY not configured]"
+        errors: List[str] = []
+        for idx, model in enumerate(candidates):
+            if idx > 0:
+                self.usage_stats["failovers"] += 1
+            for attempt in range(2):
+                try:
+                    text = self._call_provider(model, system_prompt, user_prompt, temperature, max_tokens)
+                    self.usage_stats["estimated_tokens"] += max(1, (len(system_prompt) + len(user_prompt) + len(text)) // 4)
+                    return text
+                except Exception as exc:
+                    errors.append(f"{model}: {exc}")
+                    if attempt == 0:
+                        time.sleep(0.4)
 
-        try:
-            response = self.openai_client.chat.completions.create(
-                model=active_model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                temperature=temperature,
-                max_tokens=max_tokens
-            )
-            return response.choices[0].message.content or ""
-        except Exception as e:
-            return f"[LLM Inference Error: {str(e)}]"
+        self.usage_stats["errors"] += 1
+        self.last_error = "; ".join(errors)
+        return f"[LLM Inference Error: {self.last_error}]"
 
     def stream_generate(
         self,

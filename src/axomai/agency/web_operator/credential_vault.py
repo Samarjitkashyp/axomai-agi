@@ -28,7 +28,14 @@ class SovereignCredentialVault:
         self.audit_log: List[Dict[str, Any]] = []
 
     def _init_fernet(self) -> Fernet:
-        """Loads or creates a persistent local encryption key."""
+        """Loads Fernet key from AXOMAI_VAULT_KEY env var first, falling back to local key file."""
+        env_key = os.getenv("AXOMAI_VAULT_KEY", "").strip()
+        if env_key:
+            try:
+                return Fernet(env_key.encode("utf-8"))
+            except Exception:
+                derived = base64.urlsafe_b64encode(hashlib.sha256(env_key.encode("utf-8")).digest())
+                return Fernet(derived)
         if VAULT_KEY_PATH.exists():
             key = VAULT_KEY_PATH.read_bytes()
         else:

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Query, Header
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
@@ -50,14 +50,21 @@ def _require_api_key(
     x_api_key: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ) -> None:
-    """Enforce API key on sensitive/destructive endpoints when AXOMAI_API_KEY is configured."""
+    """Enforce API key on sensitive/destructive endpoints (fail-closed in production)."""
+    import hmac
     expected = os.getenv("AXOMAI_API_KEY", "").strip()
+    env_mode = os.getenv("ENV", settings.ENV).strip().lower()
     if not expected:
+        if env_mode == "production":
+            raise HTTPException(
+                status_code=503,
+                detail="Server misconfiguration: AXOMAI_API_KEY is required in production.",
+            )
         return
-    token = x_api_key
+    token = (x_api_key or "").strip()
     if not token and authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
-    if token != expected:
+    if not token or not hmac.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 
@@ -107,31 +114,35 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 GENERATED_DIR = settings.STORAGE_DIR / "generated"
 GENERATED_DIR.mkdir(parents=True, exist_ok=True)
 
+def _new_session_id() -> str:
+    return f"sess_{uuid.uuid4().hex[:12]}"
+
+
 class QueryRequest(BaseModel):
     document_id: str
     query: str
-    session_id: Optional[str] = "web_session"
+    session_id: Optional[str] = Field(default_factory=_new_session_id)
 
 class MultiQueryRequest(BaseModel):
     document_ids: List[str]
     query: str
-    session_id: Optional[str] = "web_session"
+    session_id: Optional[str] = Field(default_factory=_new_session_id)
 
 class ResearchRequest(BaseModel):
     query: str
-    session_id: Optional[str] = "web_session"
+    session_id: Optional[str] = Field(default_factory=_new_session_id)
     document_id: Optional[str] = None
 
 class AnalyticsRequest(BaseModel):
     query: str
-    session_id: Optional[str] = "web_session"
+    session_id: Optional[str] = Field(default_factory=_new_session_id)
     document_id: Optional[str] = None
 
 class MasterRequest(BaseModel):
     query: str
     document_id: Optional[str] = None
     document_ids: Optional[List[str]] = None
-    session_id: Optional[str] = "web_session"
+    session_id: Optional[str] = Field(default_factory=_new_session_id)
     manual_agent: Optional[str] = None
 
 class MissionPlanRequest(BaseModel):
@@ -140,7 +151,7 @@ class MissionPlanRequest(BaseModel):
 
 class ActionExecutionRequest(BaseModel):
     action_id: str
-    approved: bool = True
+    approved: bool = False
 
 @router.get("/status")
 def get_system_status(db: Session = Depends(get_db)):

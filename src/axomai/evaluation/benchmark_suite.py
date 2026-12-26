@@ -11,6 +11,11 @@ Defines a comprehensive battery of standardized evaluation challenges across 6 c
 
 from typing import Dict, Any, List, Callable
 import math
+import re
+
+
+def _extract_numbers(text: str) -> List[float]:
+    return [float(m) for m in re.findall(r"\d+(?:\.\d+)?", text or "")]
 
 class BenchmarkSuite:
     """Standardized test battery for objective AGI self-improvement evaluation."""
@@ -39,14 +44,19 @@ class BenchmarkSuite:
                 "pillar": "QUANTITATIVE",
                 "prompt": "Compute Bishop Factor of Safety for slope with resisting force 126kN and driving force 100kN.",
                 "weight": 1.5,
-                "verifier": lambda out: "1.26" in out or "1.25" in out or "safe" in out.lower()
+                "verifier": lambda out: any(abs(n - 1.26) <= 0.02 for n in _extract_numbers(out))
             },
             {
                 "task_id": "bench_quant_02",
                 "pillar": "QUANTITATIVE",
                 "prompt": "Calculate zero-cost collar floor and cap bounds given spot 85.0.",
                 "weight": 1.5,
-                "verifier": lambda out: ("floor" in out.lower() or "put" in out.lower() or "85" in out or "collar" in out.lower()) and ("cap" in out.lower() or "call" in out.lower() or "hedge" in out.lower())
+                "verifier": lambda out: (
+                    any(80.0 <= n <= 85.5 for n in _extract_numbers(out))
+                    and any(n > 85.0 for n in _extract_numbers(out))
+                    and ("floor" in out.lower() or "put" in out.lower())
+                    and ("cap" in out.lower() or "call" in out.lower())
+                )
             },
 
             # Pillar 3: Cognitive Memory Recall

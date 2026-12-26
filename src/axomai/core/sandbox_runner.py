@@ -1,0 +1,114 @@
+"""Isolated subprocess Python sandbox for untrusted / synthesized code execution."""
+
+import ast
+import json
+import os
+import subprocess
+import sys
+from typing import Any, Dict, List
+
+ALLOWED_MODULES = {"math", "json", "re", "datetime", "typing"}
+DANGEROUS_BUILTINS = {
+    "eval",
+    "exec",
+    "compile",
+    "open",
+    "__import__",
+    "globals",
+    "locals",
+    "vars",
+    "getattr",
+    "setattr",
+    "delattr",
+    "__builtins__",
+}
+
+
+def validate_python_ast(code: str) -> None:
+    """Validates Python source against AST sandbox rules; raises ValueError on violation."""
+    tree = ast.parse(code, mode="exec")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            raise ValueError(f"Disallowed dunder attribute access: '{node.attr}'")
+        if isinstance(node, ast.Name) and node.id in DANGEROUS_BUILTINS:
+            raise ValueError(f"Disallowed builtin reference: '{node.id}'")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] not in ALLOWED_MODULES:
+                    raise ValueError(f"Disallowed import of module: '{alias.name}'")
+        if isinstance(node, ast.ImportFrom):
+            if node.level != 0 or not node.module or node.module.split(".")[0] not in ALLOWED_MODULES:
+                raise ValueError(f"Disallowed import from module: '{node.module}'")
+
+
+_SUBPROCESS_HARNESS = """
+import json, math, sys, time
+
+def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level == 0 and name.split('.')[0] in {'math', 'json', 're', 'datetime', 'typing'}:
+        return __import__(name, globals, locals, fromlist, level)
+    raise ImportError(f"Import '{name}' restricted")
+
+safe_builtins = {
+    '__import__': _safe_import, 'math': math, 'range': range, 'len': len,
+    'min': min, 'max': max, 'sum': sum, 'round': round, 'abs': abs,
+    'float': float, 'int': int, 'str': str, 'list': list, 'dict': dict,
+    'tuple': tuple, 'set': set, 'bool': bool, 'isinstance': isinstance,
+    'enumerate': enumerate, 'zip': zip, 'sorted': sorted,
+}
+
+payload = json.loads(sys.stdin.read())
+scope = {}
+exec(payload['code'], {'__builtins__': safe_builtins}, scope)
+fn = scope.get(payload['func_name'])
+if not callable(fn):
+    print(json.dumps({'success': False, 'error': f"Missing callable '{payload['func_name']}'"}))
+    sys.exit(0)
+
+outputs = []
+latencies = []
+for inp in payload['inputs']:
+    t0 = time.perf_counter()
+    res = fn(**inp)
+    latencies.append(round((time.perf_counter() - t0) * 1000.0, 3))
+    outputs.append(res)
+
+print(json.dumps({'success': True, 'outputs': outputs, 'latencies_ms': latencies}))
+"""
+
+
+def run_sandboxed_python(
+    code: str,
+    func_name: str,
+    inputs: List[Dict[str, Any]],
+    timeout_seconds: float = 5.0,
+) -> Dict[str, Any]:
+    """
+    Validates AST and executes Python function in an isolated `-I` subprocess
+    with stripped environment variables and strict wall-clock timeout.
+    """
+    try:
+        validate_python_ast(code)
+    except (SyntaxError, ValueError) as exc:
+        return {"success": False, "error": str(exc), "outputs": [], "latencies_ms": []}
+
+    req_json = json.dumps({"code": code, "func_name": func_name, "inputs": inputs})
+    minimal_env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", _SUBPROCESS_HARNESS],
+            input=req_json,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            env=minimal_env,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or f"Exit code {proc.returncode}").strip()
+            return {"success": False, "error": err[:300], "outputs": [], "latencies_ms": []}
+        return json.loads(proc.stdout.strip())
+    except subprocess.TimeoutExpired:
+        return {"success": False, "error": f"Sandbox execution timed out after {timeout_seconds}s", "outputs": [], "latencies_ms": []}
+    except Exception as exc:
+        return {"success": False, "error": str(exc), "outputs": [], "latencies_ms": []}

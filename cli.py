@@ -1,6 +1,11 @@
 import sys
 import argparse
 from pathlib import Path
+
+_SRC_DIR = str(Path(__file__).resolve().parent / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -21,46 +26,49 @@ def print_banner():
 
 def inspect_db():
     """Display current documents and logs stored in PostgreSQL"""
-    with SyncSessionLocal() as db:
-        docs = db.query(Document).all()
-        logs = db.query(AgentTaskLog).order_by(AgentTaskLog.created_at.desc()).limit(10).all()
+    try:
+        with SyncSessionLocal() as db:
+            docs = db.query(Document).all()
+            logs = db.query(AgentTaskLog).order_by(AgentTaskLog.created_at.desc()).limit(10).all()
 
-        console.print(f"\n[bold green]📊 PostgreSQL Database Inspection ('axomai_agi')[/bold green]")
-        
-        # Documents Table
-        doc_table = Table(title="Cached Documents in PostgreSQL", show_header=True, header_style="bold magenta")
-        doc_table.add_column("Filename", style="cyan")
-        doc_table.add_column("Type", style="yellow")
-        doc_table.add_column("Pages/Sheets", justify="right")
-        doc_table.add_column("Size (KB)", justify="right")
-        doc_table.add_column("Hash (SHA256)", style="dim")
+            console.print(f"\n[bold green]📊 PostgreSQL Database Inspection ('axomai_agi')[/bold green]")
+            
+            # Documents Table
+            doc_table = Table(title="Cached Documents in PostgreSQL", show_header=True, header_style="bold magenta")
+            doc_table.add_column("Filename", style="cyan")
+            doc_table.add_column("Type", style="yellow")
+            doc_table.add_column("Pages/Sheets", justify="right")
+            doc_table.add_column("Size (KB)", justify="right")
+            doc_table.add_column("Hash (SHA256)", style="dim")
 
-        for d in docs:
-            doc_table.add_row(
-                d.filename,
-                d.file_type,
-                str(d.page_count),
-                f"{d.file_size_bytes / 1024:.1f}",
-                d.file_hash[:12] + "..."
-            )
-        console.print(doc_table)
-
-        # Logs Table
-        if logs:
-            log_table = Table(title="Recent Agent Task Logs", show_header=True, header_style="bold blue")
-            log_table.add_column("Time", style="dim")
-            log_table.add_column("Task Type", style="green")
-            log_table.add_column("User Query", style="white")
-            log_table.add_column("Evidence Count", justify="center")
-
-            for l in logs:
-                log_table.add_row(
-                    l.created_at.strftime("%H:%M:%S"),
-                    l.task_type or "N/A",
-                    l.user_query[:40] + ("..." if len(l.user_query) > 40 else ""),
-                    str(len(l.evidence or []))
+            for d in docs:
+                doc_table.add_row(
+                    d.filename,
+                    d.file_type,
+                    str(d.page_count),
+                    f"{d.file_size_bytes / 1024:.1f}",
+                    d.file_hash[:12] + "..."
                 )
-            console.print(log_table)
+            console.print(doc_table)
+
+            # Logs Table
+            if logs:
+                log_table = Table(title="Recent Agent Task Logs", show_header=True, header_style="bold blue")
+                log_table.add_column("Time", style="dim")
+                log_table.add_column("Task Type", style="green")
+                log_table.add_column("User Query", style="white")
+                log_table.add_column("Evidence Count", justify="center")
+
+                for l in logs:
+                    log_table.add_row(
+                        l.created_at.strftime("%H:%M:%S"),
+                        l.task_type or "N/A",
+                        l.user_query[:40] + ("..." if len(l.user_query) > 40 else ""),
+                        str(len(l.evidence or []))
+                    )
+                console.print(log_table)
+    except Exception as e:
+        console.print(f"[red]Database inspection failed: {e}[/red]")
 
 def main():
     print_banner()
@@ -74,29 +82,39 @@ def main():
         inspect_db()
         return
 
-    agent = Z1AlphaAgent()
+    try:
+        agent = Z1AlphaAgent()
+    except Exception as e:
+        console.print(f"[red]Error initializing Z1AlphaAgent: {e}[/red]")
+        return
 
     if args.file and args.query:
         # One-shot command line run
-        console.print(f"\n[bold yellow]User Query:[/bold yellow] {args.query}")
-        result = agent.query(args.query, args.file)
-        console.print(Panel(Markdown(result["answer"]), title="[bold green]Z1 Alpha Response[/bold green]", border_style="green"))
-        if result["evidence"]:
-            console.print(f"[dim]Evidence: {result['evidence']}[/dim]")
+        try:
+            console.print(f"\n[bold yellow]User Query:[/bold yellow] {args.query}")
+            result = agent.query(args.query, args.file)
+            console.print(Panel(Markdown(result["answer"]), title="[bold green]Z1 Alpha Response[/bold green]", border_style="green"))
+            if result["evidence"]:
+                console.print(f"[dim]Evidence: {result['evidence']}[/dim]")
+        except Exception as e:
+            console.print(f"[red]Error during query execution: {e}[/red]")
         return
 
     if args.file and not args.query:
         # Just parse and cache
-        udm = agent.process_file(args.file)
-        console.print(Panel(
-            f"[bold]Filename:[/bold] {udm.file.filename}\n"
-            f"[bold]Type:[/bold] {udm.file.file_type}\n"
-            f"[bold]Pages/Sheets:[/bold] {udm.page_count}\n"
-            f"[bold]Tables Extracted:[/bold] {len(udm.tables)}\n"
-            f"[bold]Images Extracted:[/bold] {len(udm.images)}\n"
-            f"[bold]Total Words:[/bold] {udm.stats.get('total_words', 'N/A')}",
-            title="[bold green]File Parsed & Cached in PostgreSQL (UDM)[/bold green]"
-        ))
+        try:
+            udm = agent.process_file(args.file)
+            console.print(Panel(
+                f"[bold]Filename:[/bold] {udm.file.filename}\n"
+                f"[bold]Type:[/bold] {udm.file.file_type}\n"
+                f"[bold]Pages/Sheets:[/bold] {udm.page_count}\n"
+                f"[bold]Tables Extracted:[/bold] {len(udm.tables)}\n"
+                f"[bold]Images Extracted:[/bold] {len(udm.images)}\n"
+                f"[bold]Total Words:[/bold] {udm.stats.get('total_words', 'N/A')}",
+                title="[bold green]File Parsed & Cached in PostgreSQL (UDM)[/bold green]"
+            ))
+        except Exception as e:
+            console.print(f"[red]Error processing file: {e}[/red]")
         return
 
     # Interactive Loop

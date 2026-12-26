@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import quote_plus
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, model_validator
 
@@ -32,9 +33,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def assemble_db_urls(self):
+        encoded_user = quote_plus(self.DB_USER)
         if self.DB_PASSWORD:
-            user_auth = f"{self.DB_USER}:{self.DB_PASSWORD}"
+            encoded_pass = quote_plus(self.DB_PASSWORD)
+            user_auth = f"{encoded_user}:{encoded_pass}"
+        else:
+            user_auth = encoded_user
+
+        if "DATABASE_URL" not in self.model_fields_set:
             self.DATABASE_URL = f"postgresql://{user_auth}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
+        if "ASYNC_DATABASE_URL" not in self.model_fields_set:
             self.ASYNC_DATABASE_URL = f"postgresql+asyncpg://{user_auth}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
         return self
 

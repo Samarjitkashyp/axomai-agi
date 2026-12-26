@@ -1,9 +1,12 @@
 import os
+import glob
+import html
+import logging
 import shutil
 import uuid
 import json
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Query
@@ -37,7 +40,31 @@ from axomai.orchestration import relentless_executor
 from axomai.agency.web_operator import browser_navigator, credential_vault, security_gate_protocol, multi_tab_swarm_coordinator
 
 router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
 agent = Z1AlphaAgent()
+
+
+def _sanitize_filename(filename: str) -> str:
+    """Normalize and validate a user-supplied filename to prevent path traversal and header injection."""
+    unquoted = urllib.parse.unquote(filename).replace("\\", "/")
+    safe_name = Path(unquoted).name.replace('"', "").replace("\r", "").replace("\n", "")
+    if not safe_name or safe_name in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    return safe_name
+
+
+def _find_safe_file_in_dir(base_dir: Path, safe_filename: str) -> Optional[Path]:
+    """Locate a file inside base_dir by exact name or escaped suffix glob, enforcing containment."""
+    resolved_base = base_dir.resolve()
+    candidate = (base_dir / safe_filename).resolve()
+    if candidate.is_relative_to(resolved_base) and candidate.is_file():
+        return candidate
+    matches = sorted(base_dir.glob(f"*{glob.escape(safe_filename)}"))
+    for match in matches:
+        resolved_match = match.resolve()
+        if resolved_match.is_relative_to(resolved_base) and resolved_match.is_file():
+            return resolved_match
+    return None
 
 UPLOAD_DIR = settings.STORAGE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -193,15 +220,12 @@ def get_document_page_image(document_id: str, page_number: int, db: Session = De
 
     file_path = Path(doc.file_path)
     if not file_path.exists():
-        candidate = UPLOAD_DIR / doc.filename
-        if candidate.exists():
-            file_path = candidate
+        safe_doc_name = _sanitize_filename(doc.filename)
+        matched = _find_safe_file_in_dir(UPLOAD_DIR, safe_doc_name)
+        if matched:
+            file_path = matched
         else:
-            matches = list(UPLOAD_DIR.glob(f"*{doc.filename}"))
-            if matches:
-                file_path = matches[0]
-            else:
-                raise HTTPException(status_code=404, detail=f"File not found on server disk: {doc.filename}")
+            raise HTTPException(status_code=404, detail=f"File not found on server disk: {doc.filename}")
 
     file_type = (doc.file_type or "").upper()
     ext = file_path.suffix.lower()
@@ -295,10 +319,9 @@ async def upload_file(file: UploadFile = File(...)):
 
         udm = agent.process_file(dest_path)
 
-        with sync_engine.connect() as conn:
-            with Session(sync_engine) as session:
-                doc_record = session.query(Document).filter(Document.file_hash == udm.file.file_hash).first()
-                doc_id = str(doc_record.id) if doc_record else None
+        with Session(sync_engine) as session:
+            doc_record = session.query(Document).filter(Document.file_hash == udm.file.file_hash).first()
+            doc_id = str(doc_record.id) if doc_record else None
 
         # Generate Instant Executive Summary & Tailored Follow-up Prompts
         summary_res = agent.generate_auto_summary(dest_path, udm)
@@ -634,16 +657,11 @@ def audit_document(document_id: str, db: Session = Depends(get_db)):
 @router.get("/download/generated/{filename}")
 def download_generated_file(filename: str):
     """Serve a newly generated file as an attachment download"""
-    unquoted = urllib.parse.unquote(filename)
-    safe_filename = Path(unquoted).name
-    file_path = GENERATED_DIR / safe_filename
-    if not file_path.exists():
-        matches = list(GENERATED_DIR.glob(f"*{safe_filename}"))
-        if matches:
-            file_path = matches[0]
-            safe_filename = file_path.name
-        else:
-            raise HTTPException(status_code=404, detail="Generated file not found")
+    safe_filename = _sanitize_filename(filename)
+    file_path = _find_safe_file_in_dir(GENERATED_DIR, safe_filename)
+    if not file_path:
+        raise HTTPException(status_code=404, detail="Generated file not found")
+    safe_filename = file_path.name
     
     if safe_filename.endswith('.xlsx'):
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -665,25 +683,19 @@ def download_generated_file(filename: str):
 @router.get("/download/vault/{filename}")
 def download_vault_file(filename: str, db: Session = Depends(get_db)):
     """Serve an uploaded or autonomously saved vault file as an attachment download"""
-    unquoted = urllib.parse.unquote(filename)
-    safe_filename = Path(unquoted).name
-    file_path = UPLOAD_DIR / safe_filename
+    safe_filename = _sanitize_filename(filename)
+    file_path = _find_safe_file_in_dir(UPLOAD_DIR, safe_filename)
 
-    if not file_path.exists():
-        # Check database by filename or title
-        doc = db.query(Document).filter(
-            (Document.filename == safe_filename) | (Document.title == safe_filename)
-        ).first()
+    if not file_path:
+        # Check database by filename
+        doc = db.query(Document).filter(Document.filename == safe_filename).first()
         if doc and Path(doc.file_path).exists():
             file_path = Path(doc.file_path)
             safe_filename = file_path.name
         else:
-            matches = list(UPLOAD_DIR.glob(f"*{safe_filename}"))
-            if matches:
-                file_path = matches[0]
-                safe_filename = file_path.name
-            else:
-                raise HTTPException(status_code=404, detail=f"Vault document '{safe_filename}' not found")
+            raise HTTPException(status_code=404, detail=f"Vault document '{safe_filename}' not found")
+    else:
+        safe_filename = file_path.name
 
     ext = file_path.suffix.lower()
     mime_map = {
@@ -863,13 +875,14 @@ class ExportReportRequest(BaseModel):
 @router.post("/export/report")
 def export_intelligence_report(req: ExportReportRequest):
     """Generates a downloadable structured intelligence report"""
-    timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     
     if req.format == "html":
+        safe_title = html.escape(req.document_title)
         html_rows = ""
         for m in req.messages:
             role = m.get("role", "assistant")
-            content = m.get("content", "").replace("\n", "<br>")
+            content = html.escape(str(m.get("content", ""))).replace("\n", "<br>")
             if role == "user":
                 html_rows += f"""
                 <div style="background:#f0fdf4; border-left:4px solid #10b981; padding:12px 16px; margin:16px 0; border-radius:6px;">
@@ -889,7 +902,7 @@ def export_intelligence_report(req: ExportReportRequest):
         <html>
         <head>
             <meta charset="utf-8">
-            <title>Z1 Alpha Intelligence Report — {req.document_title}</title>
+            <title>Z1 Alpha Intelligence Report — {safe_title}</title>
             <style>
                 body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width:850px; margin:30px auto; padding:20px; color:#1e293b; }}
                 h1 {{ color:#0e7490; margin-bottom:4px; font-size:24px; }}
@@ -899,7 +912,7 @@ def export_intelligence_report(req: ExportReportRequest):
         </head>
         <body>
             <h1>AxomAI AGI — Z1 Alpha Intelligence Report</h1>
-            <div class="meta">Target Document: <strong>{req.document_title}</strong> | Generated At: {timestamp}</div>
+            <div class="meta">Target Document: <strong>{safe_title}</strong> | Generated At: {timestamp}</div>
             <hr>
             {html_rows}
             <hr>
@@ -1077,6 +1090,11 @@ async def acquire_new_capability(
     expected_output: Any
 ):
     """Dynamically compiles, sandboxes, verifies and registers a newly acquired capability."""
+    if os.getenv("AXOMAI_ALLOW_UNSAFE_CODE_EXEC") != "true":
+        raise HTTPException(
+            status_code=403,
+            detail="Dynamic capability code execution is disabled. Set AXOMAI_ALLOW_UNSAFE_CODE_EXEC=true to enable."
+        )
     res = capability_acquisition_engine.acquire_capability(
         capability_name=name,
         category=category,

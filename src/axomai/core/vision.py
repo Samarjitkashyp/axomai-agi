@@ -37,7 +37,7 @@ class VisionEngine:
 
     @property
     def is_available(self) -> bool:
-        return self.openai_client is not None or bool(self.gemini_key)
+        return self.openai_client is not None or self.gemini_client is not None
 
     def encode_image(self, image_input: Union[str, Path, bytes], mime_type: Optional[str] = None) -> tuple[str, str, bytes]:
         """Returns (base64_string, mime_type, raw_bytes)"""
@@ -99,32 +99,32 @@ class VisionEngine:
             raw_analysis = ""
             model_used = ""
 
-            # --- STEP 1: GOOGLE GEMINI 3.5 FLASH (Primary Vision) ---
+            # --- STEP 1: GOOGLE GEMINI 2.5 FLASH (Primary Vision) ---
             if self.gemini_client:
                 try:
                     from google.genai import types
                     image_part = types.Part.from_bytes(data=raw_bytes, mime_type=detected_mime)
                     prompt_text = f"{sys_instruction}\n\nUSER INSTRUCTION: {actual_question}"
                     res = self.gemini_client.models.generate_content(
-                        model="gemini-3.5-flash",
+                        model="gemini-2.5-flash",
                         contents=[image_part, prompt_text]
                     )
                     if res and res.text:
                         raw_analysis = res.text
-                        model_used = "Google Gemini 3.5 Flash"
+                        model_used = "Google Gemini 2.5 Flash"
                 except Exception:
-                    # --- STEP 2: FALLBACK TO GOOGLE GEMINI 3.1 FLASH LITE ---
+                    # --- STEP 2: FALLBACK TO GOOGLE GEMINI 2.0 FLASH ---
                     try:
                         from google.genai import types
                         image_part = types.Part.from_bytes(data=raw_bytes, mime_type=detected_mime)
                         prompt_text = f"{sys_instruction}\n\nUSER INSTRUCTION: {actual_question}"
                         res = self.gemini_client.models.generate_content(
-                            model="gemini-3.1-flash-lite",
+                            model="gemini-2.0-flash",
                             contents=[image_part, prompt_text]
                         )
                         if res and res.text:
                             raw_analysis = res.text
-                            model_used = "Google Gemini 3.1 Flash Lite"
+                            model_used = "Google Gemini 2.0 Flash"
                     except Exception:
                         pass # Fall through to OpenAI GPT-4o
 

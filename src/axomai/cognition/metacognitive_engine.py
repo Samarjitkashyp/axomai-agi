@@ -46,7 +46,7 @@ class MetacognitiveEngine:
             "dispute_ratio": round(dispute_ratio, 3),
             "signal_coverage": round(signal_coverage, 3),
             "recommended_policy": decision,
-            "should_execute_autonomously": decision != "REQUEST_HUMAN_CLARIFICATION",
+            "should_execute_autonomously": decision == "PROCEED_AUTONOMOUSLY",
         }
 
 

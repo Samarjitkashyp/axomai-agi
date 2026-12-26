@@ -681,9 +681,13 @@ def get_system_health(db: Session = Depends(get_db)):
     gen_files = list(GENERATED_DIR.glob("*"))
     gen_size_mb = round(sum(f.stat().st_size for f in gen_files if f.is_file()) / (1024 * 1024), 2)
 
+    watchdog_tel = agent_watchdog.get_telemetry()
+    quarantined = len(watchdog_tel.get("quarantined_agents", []))
+    computed_health = round(max(0.0, 100.0 - quarantined * 15.0), 1)
+
     return {
-        "status": "OPERATIONAL",
-        "watchdog_health_score": 100.0,
+        "status": "OPERATIONAL" if quarantined == 0 else "DEGRADED",
+        "watchdog_health_score": computed_health,
         "active_model": llm_brain.model_name,
         "active_agents": [
             {"id": "auto", "name": "Master Orchestrator", "status": "ONLINE", "type": "Autonomous Multi-Agent Routing"},
@@ -851,6 +855,7 @@ def get_task_logs(limit: int = 20, db: Session = Depends(get_db)):
 
 @router.post("/cleanup-all", dependencies=[Depends(_require_api_key)])
 def cleanup_all_session_data(
+    confirm_token: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     _: None = Depends(_require_api_key),
 ):
@@ -858,6 +863,11 @@ def cleanup_all_session_data(
     Purges all documents, chunks, task logs, and temporary uploaded files
     so database is 100% clean and zero storage is wasted on refresh.
     """
+    if confirm_token != "CONFIRM_CLEANUP_ALL":
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation required: pass confirm_token=CONFIRM_CLEANUP_ALL",
+        )
     try:
         db.query(DocumentChunk).delete()
         db.query(AgentTaskLog).delete()

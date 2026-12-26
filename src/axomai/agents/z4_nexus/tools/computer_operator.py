@@ -49,11 +49,10 @@ class ComputerOperator:
         "git": {"status", "log", "branch", "diff", "--version"},
         "python": {"--version", "-m"},
         "python3": {"--version", "-m"},
-        "pytest": set(),
         "node": {"--version"},
-        "npm": {"--version", "test", "run"},
+        "npm": {"--version"},
     }
-    ALLOWED_PY_MODULES = {"unittest", "pytest", "compileall", "py_compile"}
+    ALLOWED_PY_MODULES = {"compileall", "py_compile", "unittest"}
 
     def run_workspace_command(self, command: str, timeout_seconds: int = 25) -> Dict[str, Any]:
         """
@@ -83,6 +82,14 @@ class ComputerOperator:
 
         if not tokens:
             return {"success": False, "stdout": "", "stderr": "Empty command", "exit_code": 400}
+
+        if any(".." in tok or tok in ("-c", "--eval", "--exec") for tok in tokens):
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": "Security Guardrail: Unsafe argument or path traversal blocked.",
+                "exit_code": 403,
+            }
 
         exe = Path(tokens[0]).name.lower()
         if exe.endswith(".exe"):

@@ -70,6 +70,14 @@ class SemanticGraphMemory:
                     )
                 """)
                 conn.execute("""
+                    CREATE TABLE IF NOT EXISTS embedding_cache (
+                        text_hash TEXT PRIMARY KEY,
+                        model_name TEXT NOT NULL,
+                        vector_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                """)
+                conn.execute("""
                     CREATE TABLE IF NOT EXISTS semantic_triples (
                         triple_id INTEGER PRIMARY KEY AUTOINCREMENT,
                         subject_name TEXT NOT NULL,
@@ -437,13 +445,41 @@ class SemanticGraphMemory:
 
         return None
 
-    @staticmethod
-    def _embed_text_neural(text: str) -> Optional[List[float]]:
-        """Attempts neural embedding via Gemini or OpenAI when API keys are set; returns None on offline/error."""
+    def _get_cached_embedding(self, text_hash: str) -> Optional[List[float]]:
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute("SELECT vector_json FROM embedding_cache WHERE text_hash = ?", (text_hash,)).fetchone()
+                if row:
+                    return json.loads(row["vector_json"])
+        except Exception:
+            pass
+        return None
+
+    def _save_cached_embedding(self, text_hash: str, model_name: str, vector: List[float]) -> None:
+        try:
+            with self._lock:
+                with self._get_connection() as conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO embedding_cache(text_hash, model_name, vector_json, created_at) VALUES (?, ?, ?, ?)",
+                        (text_hash, model_name, json.dumps(vector), datetime.now(timezone.utc).isoformat()),
+                    )
+                    conn.commit()
+        except Exception:
+            pass
+
+    def _embed_text_neural(self, text: str) -> Optional[List[float]]:
+        """Attempts cached neural embedding via Gemini or OpenAI when API keys are set; returns None on offline/error."""
+        import hashlib
         import os
+
         clean = (text or "").strip()
         if not clean:
             return None
+        text_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+        cached = self._get_cached_embedding(text_hash)
+        if cached is not None:
+            return cached
+
         gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
         if gemini_key:
             try:
@@ -452,7 +488,9 @@ class SemanticGraphMemory:
                 resp = client.models.embed_content(model="text-embedding-004", contents=clean)
                 vals = resp.embeddings[0].values if getattr(resp, "embeddings", None) else None
                 if vals:
-                    return list(vals)
+                    vec = list(vals)
+                    self._save_cached_embedding(text_hash, "text-embedding-004", vec)
+                    return vec
             except Exception:
                 pass
         openai_key = os.getenv("OPENAI_API_KEY", "").strip()
@@ -462,7 +500,9 @@ class SemanticGraphMemory:
                 client = OpenAI(api_key=openai_key, timeout=5.0)
                 resp = client.embeddings.create(model="text-embedding-3-small", input=clean)
                 if resp.data:
-                    return list(resp.data[0].embedding)
+                    vec = list(resp.data[0].embedding)
+                    self._save_cached_embedding(text_hash, "text-embedding-3-small", vec)
+                    return vec
             except Exception:
                 pass
         return None
@@ -508,7 +548,7 @@ class SemanticGraphMemory:
                 FROM semantic_triples
                 {status_filter}
                 ORDER BY confidence DESC, created_at DESC
-                LIMIT 250
+                LIMIT 1000
             """)
             rows = [dict(r) for r in cursor.fetchall()]
 

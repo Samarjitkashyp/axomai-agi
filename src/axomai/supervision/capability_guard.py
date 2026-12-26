@@ -50,13 +50,20 @@ class CapabilityToken:
         return self.is_valid() and capability in self.capabilities
 
     def is_resource_allowed(self, resource_target: Optional[str]) -> bool:
+        import posixpath
+
         if not self.allowed_resources:
             return True
         if not resource_target:
             return False
-        target_l = resource_target.lower()
+        raw = resource_target.replace("\\", "/").strip()
+        if ".." in raw.split("/"):
+            return False
+        norm_target = posixpath.normpath(raw).lstrip("./").lower()
         return any(
-            target_l == pat.lower() or target_l.startswith(pat.lower().rstrip("*") + "/") or pat == "*"
+            norm_target == pat.lower()
+            or norm_target.startswith(pat.lower().rstrip("*") + "/")
+            or pat == "*"
             for pat in self.allowed_resources
         )
 
@@ -119,7 +126,10 @@ class CapabilityGuard:
         self,
         token_id: Optional[str],
         required_cap: Capability,
-        resource_target: Optional[str] = None
+        resource_target: Optional[str] = None,
+        caller_agent_id: Optional[str] = None,
+        caller_user_id: Optional[str] = None,
+        caller_task_id: Optional[str] = None,
     ) -> bool:
         """
         Verifies if the provided token holds the required capability.
@@ -133,6 +143,14 @@ class CapabilityGuard:
         token = self._tokens[token_id]
         if not token.is_valid():
             self._log_audit(token_id, token.agent_id, required_cap, resource_target, granted=False, reason="TOKEN_EXPIRED")
+            return False
+
+        if (
+            (caller_agent_id and token.agent_id != caller_agent_id)
+            or (token.user_id and caller_user_id != token.user_id)
+            or (token.task_id and caller_task_id != token.task_id)
+        ):
+            self._log_audit(token_id, token.agent_id, required_cap, resource_target, granted=False, reason="IDENTITY_BINDING_MISMATCH")
             return False
 
         if not token.is_resource_allowed(resource_target):

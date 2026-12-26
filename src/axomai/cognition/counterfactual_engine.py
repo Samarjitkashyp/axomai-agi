@@ -7,6 +7,7 @@ Enables the AGI to simulate parallel futures before executing decisions:
 - Analyzes post-execution counterfactual regret to continuously update decision policies.
 """
 
+import hashlib
 import time
 import math
 import random
@@ -89,8 +90,9 @@ class CounterfactualEngine:
             # Normalize latency into 0.0 - 1.0 penalty scale (1000ms = 1.0)
             norm_latency = min(1.0, est_latency / 1000.0)
 
-            # Monte Carlo uncertainty propagation (25 stochastic draws)
-            rng = random.Random(hash(aid) & 0xFFFFFFFF)
+            # Monte Carlo uncertainty propagation (25 deterministic-seed stochastic draws)
+            seed_int = int(hashlib.sha256(str(aid).encode("utf-8")).hexdigest()[:8], 16)
+            rng = random.Random(seed_int)
             mc_utilities: List[float] = []
             for _ in range(25):
                 r_draw = max(0.0, min(1.0, pred_reward + rng.gauss(0.0, 0.08)))

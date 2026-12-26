@@ -110,9 +110,13 @@ class CognitiveCore:
             ]
             counterfactual_eval = self.world_model.simulate_counterfactual(candidate_actions)
 
-        # 5. Autonomous Mission Dispatch & Chained Execution Loop (gated by Metacognitive Uncertainty)
+        # 5. Autonomous Mission Dispatch & Chained Execution Loop (fail-closed Metacognitive gate)
         executed_mission = None
-        if strategic_goals and auto_execute_top_mission and metacognitive_assessment.get("should_execute_autonomously", True):
+        should_execute = (
+            metacognitive_assessment.get("recommended_policy") == "PROCEED_AUTONOMOUSLY"
+            and metacognitive_assessment.get("should_execute_autonomously") is True
+        )
+        if strategic_goals and auto_execute_top_mission and should_execute:
             top_goal = strategic_goals[0]
             try:
                 from axomai.agents.mission_control.mission_manager import autonomous_mission_manager

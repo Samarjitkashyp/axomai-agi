@@ -19,14 +19,15 @@ class TestAxomAIPhase12Research(unittest.TestCase):
             wm1 = WorldModel(db_path=db)
             wm1.register_entity("assam_tea_hub", {"status": "ACTIVE"})
             for idx, val in enumerate([100.0, 110.0, 120.0, 130.0]):
-                wm1.record_metric_sample("tea_price", val)
-                wm1.metric_trajectories["tea_price"][-1]["timestamp"] = 1000.0 + idx * 3600.0
+                wm1.record_metric_sample("tea_price", val, timestamp=1000.0 + idx * 3600.0)
 
             wm2 = WorldModel(db_path=db)
             self.assertIn("assam_tea_hub", wm2.entities)
-            self.assertGreaterEqual(len(wm2.metric_trajectories.get("tea_price", [])), 4)
+            self.assertEqual(len(wm2.metric_trajectories.get("tea_price", [])), 4)
             trend = wm2.predict_trend("tea_price", horizon_hours=2.0)
             self.assertTrue(trend["forecast_available"])
+            self.assertAlmostEqual(trend["slope_per_hour"], 10.0, places=2)
+            self.assertAlmostEqual(trend["projected_value"], 150.0, places=1)
             self.assertIn("uncertainty", trend)
 
             with patch("shutil.disk_usage", side_effect=OSError("disk error")):

@@ -8,6 +8,7 @@ Maintains a living, structured mental model of the external world:
 """
 
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -20,6 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from axomai.config import settings
+
+logger = logging.getLogger(__name__)
 
 class WorldModel:
     """Persistent temporal mental simulation and structured state of the external environment."""
@@ -72,9 +75,10 @@ class WorldModel:
                 with self._get_connection() as conn:
                     for row in conn.execute("SELECT entity_id, data_json FROM world_entities").fetchall():
                         self.entities[row["entity_id"]] = json.loads(row["data_json"])
-                    for row in conn.execute(
-                        "SELECT metric_name, ts, value, source_ref, uncertainty FROM world_metrics ORDER BY ts ASC"
-                    ).fetchall():
+                    rows = conn.execute(
+                        "SELECT metric_name, ts, value, source_ref, uncertainty FROM world_metrics ORDER BY ts DESC LIMIT 2000"
+                    ).fetchall()
+                    for row in reversed(rows):
                         m = row["metric_name"]
                         self.metric_trajectories.setdefault(m, []).append({
                             "timestamp": row["ts"],
@@ -84,10 +88,10 @@ class WorldModel:
                         })
                         if len(self.metric_trajectories[m]) > 500:
                             self.metric_trajectories[m].pop(0)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("WorldModel failed to load persisted state: %s", exc)
 
-    def _persist_entity(self, entity_id: str, data: Dict[str, Any]) -> None:
+    def _persist_entity(self, entity_id: str, data: Dict[str, Any]) -> bool:
         with self._lock:
             try:
                 with self._get_connection() as conn:
@@ -97,8 +101,10 @@ class WorldModel:
                         (entity_id, json.dumps(data), datetime.now(timezone.utc).isoformat()),
                     )
                     conn.commit()
-            except Exception:
-                pass
+                return True
+            except Exception as exc:
+                logger.warning("WorldModel failed to persist entity '%s': %s", entity_id, exc)
+                return False
 
     def discover_environment(self) -> None:
         """Autonomously inspects and builds an accurate representation of the host system."""
@@ -163,6 +169,9 @@ class WorldModel:
             "last_discovered": now
         }
         
+        for eid in ("host_system", "storage_telemetry", "cognitive_memory_store", "orchestration_gateway"):
+            if eid in self.entities:
+                self._persist_entity(eid, self.entities[eid])
         self.last_updated = now
 
     def register_entity(self, entity_id: str, entity_data: Dict[str, Any]) -> None:
@@ -174,6 +183,9 @@ class WorldModel:
             **entity_data
         }
         self._persist_entity(entity_id, self.entities[entity_id])
+        for eid in ("host_system", "storage_telemetry", "cognitive_memory_store", "orchestration_gateway"):
+            if eid in self.entities:
+                self._persist_entity(eid, self.entities[eid])
         self.last_updated = now
 
     def update_entity(self, entity_id: str, updates: Dict[str, Any]) -> None:
@@ -195,15 +207,17 @@ class WorldModel:
         value: float,
         source_ref: str = "telemetry",
         uncertainty: float = 0.05,
-    ) -> None:
-        """Records a persistent timestamped metric for temporal trend modeling."""
-        now = time.time()
+        timestamp: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Records a persistent timestamped metric with per-metric retention (max 500 rows)."""
+        now = float(timestamp) if timestamp is not None else time.time()
         sample = {
             "timestamp": now,
             "value": float(value),
             "source_ref": source_ref,
             "uncertainty": float(uncertainty),
         }
+        persisted = False
         with self._lock:
             self.metric_trajectories.setdefault(metric_name, []).append(sample)
             if len(self.metric_trajectories[metric_name]) > 500:
@@ -214,9 +228,16 @@ class WorldModel:
                         "INSERT INTO world_metrics(metric_name, ts, value, source_ref, uncertainty) VALUES (?, ?, ?, ?, ?)",
                         (metric_name, now, float(value), source_ref, float(uncertainty)),
                     )
+                    conn.execute(
+                        "DELETE FROM world_metrics WHERE metric_name = ? AND id NOT IN ("
+                        "SELECT id FROM world_metrics WHERE metric_name = ? ORDER BY ts DESC LIMIT 500)",
+                        (metric_name, metric_name),
+                    )
                     conn.commit()
-            except Exception:
-                pass
+                persisted = True
+            except Exception as exc:
+                logger.warning("WorldModel failed to persist metric '%s': %s", metric_name, exc)
+        return {"metric": metric_name, "timestamp": now, "persisted": persisted}
 
     def predict_trend(self, metric_name: str, horizon_hours: float = 24.0) -> Dict[str, Any]:
         """

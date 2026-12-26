@@ -100,6 +100,7 @@ class DatabaseConnector:
     def __init__(self, demo_db_path: Optional[Path] = None):
         self.demo_db_path = demo_db_path or (settings.STORAGE_DIR / "enterprise_demo.sqlite")
         self.demo_db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.pending_actions: Dict[str, Dict[str, Any]] = {}
         if not self.demo_db_path.exists():
             create_demo_relational_database(self.demo_db_path)
 
@@ -203,9 +204,12 @@ class DatabaseConnector:
                     ],
                     "requires_approval": True
                 }
+                import hashlib, time
                 self.pending_actions[action_id] = {
                     "sql": sql,
-                    "proposal": proposal
+                    "sql_hash": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+                    "expires_at": time.time() + 300.0,
+                    "proposal": proposal,
                 }
                 return proposal
 
@@ -250,16 +254,27 @@ class DatabaseConnector:
                 "diff_preview": diffs,
                 "requires_approval": True
             }
+            import hashlib, time
             self.pending_actions[action_id] = {
                 "sql": sql,
-                "proposal": proposal
+                "sql_hash": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+                "expires_at": time.time() + 300.0,
+                "proposal": proposal,
             }
             return proposal
 
         return None
 
-    def execute_approved_action(self, action_id: str, approved: bool = True) -> Dict[str, Any]:
-        """Executes or rejects an action holding in the pending queue."""
+    def execute_approved_action(
+        self,
+        action_id: str,
+        approved: bool = False,
+        expected_sql_hash: Optional[str] = None,
+        approved_by: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Executes or rejects a pending action with fail-closed approval, TTL, SQL hash, and row-count checks."""
+        import time
+
         if action_id not in self.pending_actions:
             return {"success": False, "message": "Action token not found or already executed."}
 
@@ -271,13 +286,29 @@ class DatabaseConnector:
                 "message": f"Action {action_id} was successfully aborted and dismissed. Zero changes made."
             }
 
+        expires_at = action_data.get("expires_at")
+        if expires_at is not None and time.time() > float(expires_at):
+            return {"success": False, "status": "EXPIRED", "message": f"Action {action_id} approval expired."}
+
+        if expected_sql_hash and action_data.get("sql_hash") != expected_sql_hash:
+            return {"success": False, "status": "HASH_MISMATCH", "message": "SQL hash verification failed."}
+
         sql = action_data["sql"]
         proposal = action_data["proposal"]
+        expected_rows = proposal.get("affected_rows_count")
         try:
             conn = sqlite3.connect(self.demo_db_path)
             cur = conn.cursor()
             cur.execute(sql)
             affected = cur.rowcount
+            if expected_rows is not None and affected > int(expected_rows):
+                conn.rollback()
+                conn.close()
+                return {
+                    "success": False,
+                    "status": "ROW_COUNT_MISMATCH",
+                    "message": f"Aborted: affected rows ({affected}) exceeded expected ({expected_rows}).",
+                }
             conn.commit()
             conn.close()
 
@@ -285,6 +316,7 @@ class DatabaseConnector:
                 "success": True,
                 "status": "COMMITTED",
                 "affected_rows": affected,
+                "approved_by": approved_by or "system_operator",
                 "table": proposal.get("table"),
                 "description": proposal.get("description"),
                 "message": f"Successfully committed database update ({affected} rows modified)."

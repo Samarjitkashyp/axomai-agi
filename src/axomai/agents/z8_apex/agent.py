@@ -7,6 +7,7 @@ and statutory compliance verification (Indian DPDP Act, GDPR, IT Act).
 import re
 from typing import Dict, Any, Generator, Optional
 from axomai.core.llm import llm_brain
+from axomai.core.retriever import retriever
 from axomai.agents.z8_apex.tools.contract_auditor import contract_auditor
 from axomai.agents.z8_apex.tools.compliance_checker import compliance_checker
 
@@ -40,8 +41,18 @@ class Z8ApexAgent:
             "message": "⚖️ Z8 Apex: Scanning contract liabilities, indemnity exposure & compliance..."
         }
 
-        audit_res = contract_auditor.audit_contract(query)
-        comp_res = compliance_checker.evaluate_compliance(query)
+        doc_context = ""
+        if doc_id and doc_id not in ["web_research", "database_analytics", "multi_compare"]:
+            try:
+                chunks = retriever.retrieve(document_id=str(doc_id).strip(), query=query)
+                if chunks:
+                    doc_context = "\n\n".join(c["content"] for c in chunks if c.get("content"))
+            except Exception:
+                pass
+
+        analysis_input = f"{query}\n\n{doc_context}" if doc_context else query
+        audit_res = contract_auditor.audit_contract(analysis_input)
+        comp_res = compliance_checker.evaluate_compliance(analysis_input)
 
         meta_event = {
             "type": "meta",
@@ -55,9 +66,11 @@ class Z8ApexAgent:
         }
         yield meta_event
 
+        doc_section = f"\nUploaded Document Context:\n{doc_context[:4000]}\n" if doc_context else ""
         prompt = (
             f"You are Z8 Apex, Chief Legal Counsel & Contract Risk Auditor.\n"
-            f"Topic / Goal: '{query}'\n\n"
+            f"Topic / Goal: '{query}'\n"
+            f"{doc_section}\n"
             f"Risk Rating: {audit_res.get('risk_rating')} (Score: {audit_res.get('overall_risk_score')}/100)\n\n"
             f"Clauses Analyzed:\n{str(audit_res.get('clauses_analyzed'))}\n\n"
             f"Regulatory Compliance Assessment:\n{str(comp_res)}\n\n"

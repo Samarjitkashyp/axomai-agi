@@ -10,12 +10,13 @@ import shutil
 import subprocess
 import time
 from typing import Dict, Any, List, Optional
+from axomai.config import BASE_DIR
 
 class ComputerOperator:
     """Autonomous workspace and host developer operator."""
 
-    def __init__(self, workspace_root: str = "e:/axomai_agi"):
-        self.workspace_root = workspace_root
+    def __init__(self, workspace_root: Optional[str] = None):
+        self.workspace_root = workspace_root or str(BASE_DIR)
 
     def get_workspace_vitals(self) -> Dict[str, Any]:
         """Audits host runtime environment, disk space, and open dev ports."""

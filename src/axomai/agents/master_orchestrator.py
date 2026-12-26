@@ -135,13 +135,22 @@ class MasterOrchestrator:
                 "confidence": 0.99
             }
 
+        # Check for Z4 Nexus Dependency Patching & Vulnerability Scan Intent (CVE Patch, Dependabot, Requirements/Package.json)
+        if any(k in q for k in ["cve patch", "dependabot", "patch dependencies", "patch dependency", "audit requirements", "package.json cve", "requirements.txt cve", "vulnerability scan"]):
+            return {
+                "agent": "z4",
+                "name": "Z4 Nexus (Polyglot Code Engine)",
+                "reason": "Autonomous dependency vulnerability patching, CVE remediation, and vulnerability scan detected",
+                "confidence": 0.99
+            }
+
         # Check for Z15 Sovereign Intent (Global Cyber Defense, CERT-In, DPDP Act, NCIIPC, RBI/UPI, PQC, eBPF, CART, CTI)
         z15_explicit_keywords = [
-            "cve", "cvss", "vulnerability scan", "cyber defense", "threat intelligence",
+            "cve", "cvss", "cyber defense", "threat intelligence",
             "soc 2", "iso 27001", "zero-trust audit", "zero day", "exploit", "ciso",
             "mitre", "adversary profiling", "sigma rule", "yara rule", "sbom", "reachability",
             "cyclonedx", "jailbreak", "llm guardrail", "honeytoken", "canary token",
-            "cert-in", "cert in", "annexure-1", "dpdp", "dpdp act", "data fiduciary",
+            "cert-in", "cert in", "annexure-1", "data fiduciary",
             "nciipc", "scada", "ics ot", "modbus", "dnp3", "iec 60870",
             "rbi cyber", "npci upi", "mule account", "pqc", "post-quantum", "fips 203",
             "ml-kem", "kyber", "ml-dsa", "ebpf", "virtual hotpatch", "hot-patch",
@@ -152,7 +161,7 @@ class MasterOrchestrator:
             "5g core", "network slicing", "cyber warfare", "state attribution", "threat actor attribution",
             "volt typhoon", "lazarus group", "apt29", "section 65b"
         ]
-        if any(k in q for k in z15_explicit_keywords):
+        if any(k in q for k in z15_explicit_keywords) or ("dpdp" in q and "dpdp act" not in q):
             return {
                 "agent": "z15",
                 "name": "Z15 Sovereign",
@@ -489,11 +498,11 @@ class MasterOrchestrator:
         z10_explicit_keywords = [
             "logistics", "freight", "fleet", "highway corridor", "freight corridor", "truck route",
             "warehouse staging", "transit time", "trucking", "toll charges", "fleet route", "distribution hub",
-            "e-way bill", "eway bill", "vrp", "multi-stop", "cold chain", "cold-chain", "reefer",
+            "e-way bill", "eway bill", "vrp", "multi-stop", "reefer",
             "brahmaputra waterway", "nw-2", "concor", "axle load", "ev truck", "cargo load",
             "ulip", "ondc", "backhaul", "return load", "reverse auction", "spot bidding",
             "act east", "petrapole", "dawki", "sutarkandi", "moreh", "jogighopa",
-            "digital twin", "demurrage", "detention", "bvlos", "cargo drone", "driver fatigue", "blackspot"
+            "digital twin", "detention", "bvlos", "cargo drone", "driver fatigue", "blackspot"
         ]
         if any(k in q for k in z10_explicit_keywords):
             return {
@@ -543,6 +552,15 @@ class MasterOrchestrator:
                 "confidence": 0.96
             }
 
+        # Check for Z16 Port Demurrage & Cold-Chain Spoilage before Z14 general trade demurrage
+        if any(k in q for k in ["cold-chain spoilage", "port congestion", "port demurrage", "jnpt", "mundra", "paradip", "chittagong", "pandu"]):
+            return {
+                "agent": "z16",
+                "name": "Z16 Omni",
+                "reason": "Global geospatial telemetry, flood/seismic/AQI hazard, marine AIS, drone, or GIS suite detected",
+                "confidence": 0.97
+            }
+
         # Check for Z14 Horizon Intent (Global Cross-Border Trade, FX Hedging, HS Codes, Tariffs, FTA, Options, CBAM, Demurrage)
         z14_explicit_keywords = [
             "fx hedge", "foreign exchange", "cross-border", "hs code", "customs duty",
@@ -556,40 +574,6 @@ class MasterOrchestrator:
                 "name": "Z14 Horizon",
                 "reason": "Global cross-border trade, FX options collar, UCP 600 LC, or CBAM tariff detected",
                 "confidence": 0.97
-            }
-
-        # Check for Z4 Nexus Dependency Patching Intent (CVE Patch, Dependabot, Requirements/Package.json)
-        if any(k in q for k in ["cve patch", "dependabot", "patch dependencies", "patch dependency", "audit requirements", "package.json cve", "requirements.txt cve"]):
-            return {
-                "agent": "z4",
-                "name": "Z4 Nexus (Polyglot Code Engine)",
-                "reason": "Autonomous dependency vulnerability patching, CVE remediation, and lockfile upgrade detected",
-                "confidence": 0.99
-            }
-
-        # Check for Z15 Sovereign Intent (Global Cyber Defense, CERT-In, DPDP Act, NCIIPC, RBI/UPI, PQC, eBPF, CART, CTI)
-        z15_explicit_keywords = [
-            "cve", "cvss", "vulnerability scan", "cyber defense", "threat intelligence",
-            "soc 2", "iso 27001", "zero-trust audit", "zero day", "exploit", "ciso",
-            "mitre", "adversary profiling", "sigma rule", "yara rule", "sbom", "reachability",
-            "cyclonedx", "jailbreak", "llm guardrail", "honeytoken", "canary token",
-            "cert-in", "cert in", "annexure-1", "dpdp", "dpdp act", "data fiduciary",
-            "nciipc", "scada", "ics ot", "modbus", "dnp3", "iec 60870",
-            "rbi cyber", "npci upi", "mule account", "pqc", "post-quantum", "fips 203",
-            "ml-kem", "kyber", "ml-dsa", "ebpf", "virtual hotpatch", "hot-patch",
-            "cart", "continuous red team", "darknet cti", "threat feed",
-            "air-gap", "air gap", "data diode", "badusb", "memory forensic", "fileless malware",
-            "process hollowing", "soar playbook", "soar containment", "model poisoning",
-            "weight poisoning", "model inversion", "safetensors", "ss7", "diameter",
-            "5g core", "network slicing", "cyber warfare", "state attribution", "threat actor attribution",
-            "volt typhoon", "lazarus group", "apt29", "section 65b"
-        ]
-        if any(k in q for k in z15_explicit_keywords):
-            return {
-                "agent": "z15",
-                "name": "Z15 Sovereign",
-                "reason": "Sovereign cyber defense, CERT-In reporting, DPDP Act shield, NCIIPC OT guard, or PQC/eBPF detected",
-                "confidence": 0.98
             }
 
         # Check for Z16 Omni Intent (Geospatial, Satellite, Flood, Seismic, AQI, Ports, Drone, Carbon, Site Suitability)
@@ -1260,6 +1244,15 @@ class MasterOrchestrator:
                 "z16": "Z16 Omni",
                 "z17": "Z17 Apex-Global",
                 "z18": "Z18 Vanguard",
+                "y1": "Y1 Annapurna",
+                "y2": "Y2 Urja",
+                "y3": "Y3 Sanjeevani",
+                "y4": "Y4 Vishwakarma",
+                "y5": "Y5 Chanakya",
+                "cross_swarm": "Autonomous Cross-Swarm Closed Loop",
+                "revenue_syndicate": "Commercial Revenue Syndicate",
+                "infra_shield": "Sovereign Infrastructure & Energy Shield",
+                "institutional_syndicate": "Institutional Wall Street & Sovereign Geopolitics Syndicate",
                 "sentinel": "Z Sentinel",
                 "swarm": "Tri-Agent Swarm Symphony",
                 "mission": "Mission Control (Autonomous Multi-Agent)"

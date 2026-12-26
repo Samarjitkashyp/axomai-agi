@@ -1,4 +1,12 @@
-import toml
+try:
+    import tomllib
+    _USE_TOMLLIB = True
+    TomlDecodeError = tomllib.TOMLDecodeError
+except ImportError:
+    import toml
+    _USE_TOMLLIB = False
+    TomlDecodeError = toml.TomlDecodeError
+
 from typing import Any, Dict
 
 class ParseTOMLConfigurations:
@@ -29,12 +37,16 @@ class ParseTOMLConfigurations:
         :raises toml.TomlDecodeError: If the file is not a valid TOML file.
         """
         try:
-            with open(file_path, 'r', encoding='utf-8') as file:
-                return toml.load(file)
+            if _USE_TOMLLIB:
+                with open(file_path, 'rb') as file:
+                    return tomllib.load(file)
+            else:
+                with open(file_path, 'r', encoding='utf-8') as file:
+                    return toml.load(file)
         except FileNotFoundError:
             raise FileNotFoundError(f"The file at {file_path} was not found.")
-        except toml.TomlDecodeError as e:
-            raise toml.TomlDecodeError(f"Error decoding TOML file: {e}")
+        except TomlDecodeError:
+            raise
 
     def execute(self, **kwargs) -> Dict[str, Any]:
         """

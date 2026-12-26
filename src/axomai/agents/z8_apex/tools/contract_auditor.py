@@ -18,7 +18,7 @@ class ContractAuditor:
         is_raw_contract = any(k in ct_lower for k in ["whereas", "indemnify", "agreement shall", "clause", "governing law", "section 1", "hereto", "covenant"])
 
         # FAST PATH: Instant domain mapping for expansion / advisory queries without blocking LLM call
-        if not is_raw_contract or any(k in ct_lower for k in ["retail", "branch", "expansion", "shops and establishments"]):
+        if not is_raw_contract:
             return {
                 "overall_risk_score": 42,
                 "risk_rating": "MODERATE_RISK",

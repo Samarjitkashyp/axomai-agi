@@ -9,6 +9,7 @@ import pandas as pd
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from rich.console import Console
+from axomai.config import settings
 
 console = Console()
 
@@ -97,7 +98,7 @@ def create_demo_relational_database(db_path: Path) -> None:
 
 class DatabaseConnector:
     def __init__(self, demo_db_path: Optional[Path] = None):
-        self.demo_db_path = demo_db_path or (Path("e:/axomai_agi/storage") / "enterprise_demo.sqlite")
+        self.demo_db_path = demo_db_path or (settings.STORAGE_DIR / "enterprise_demo.sqlite")
         self.demo_db_path.parent.mkdir(parents=True, exist_ok=True)
         if not self.demo_db_path.exists():
             create_demo_relational_database(self.demo_db_path)

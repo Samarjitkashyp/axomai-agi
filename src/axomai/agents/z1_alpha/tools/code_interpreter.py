@@ -12,6 +12,33 @@ from axomai.core.llm import llm_brain
 GENERATED_DIR = settings.STORAGE_DIR / "generated"
 GENERATED_DIR.mkdir(parents=True, exist_ok=True)
 
+SAFE_BUILTINS = {
+    "abs": abs,
+    "all": all,
+    "any": any,
+    "bool": bool,
+    "dict": dict,
+    "enumerate": enumerate,
+    "filter": filter,
+    "float": float,
+    "int": int,
+    "isinstance": isinstance,
+    "len": len,
+    "list": list,
+    "map": map,
+    "max": max,
+    "min": min,
+    "print": print,
+    "range": range,
+    "round": round,
+    "set": set,
+    "sorted": sorted,
+    "str": str,
+    "sum": sum,
+    "tuple": tuple,
+    "zip": zip,
+}
+
 class PandasDataEngine:
     """
     Python Pandas Code Interpreter for Z1 Alpha.
@@ -81,6 +108,7 @@ class PandasDataEngine:
 
         # Safe execution environment
         exec_scope = {
+            "__builtins__": SAFE_BUILTINS,
             "pd": pd,
             "df": df,
             "result": None
@@ -378,6 +406,7 @@ class PandasDataEngine:
                 return {"success": False, "error": "Failed to generate file transformation code"}
 
             exec_scope = {
+                "__builtins__": SAFE_BUILTINS,
                 "pd": pd,
                 "df": df.copy(),
                 "output_df": None,

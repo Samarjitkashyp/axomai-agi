@@ -1308,13 +1308,14 @@ class Z4NexusAgent:
                 "tools_used": ["polyglot_code_architect", "system_designer", "repo_indexer", "dev_memory", "llm_neural_core"]
             }
 
+            repo_ctx_block = ("Codebase Context:\n" + repo_context + "\n\n") if repo_context else ""
             prompt = (
                 f"User Request: {query}\n\n"
                 f"{lang_directive}\n\n"
                 f"{invariants_text}\n\n"
                 f"{file_code_prompt}"
                 f"{style_prompt}\n\n"
-                f"{('Codebase Context:\n' + repo_context + '\n\n') if repo_context else ''}"
+                f"{repo_ctx_block}"
                 "As Z4 Nexus Senior Polyglot Software Engineer & Code Architect:\n"
                 "1. Deliver a complete, robust, production-ready solution in the requested language/framework.\n"
                 "2. Provide full code with zero missing placeholders or TODOs.\n"

@@ -36,13 +36,17 @@ class EvolutionManager:
         now = datetime.now(timezone.utc).isoformat()
 
         # 1. Failure / Bottleneck Detection
-        target_failure = simulated_failure or {
-            "anomaly_id": f"anom_auto_{len(self.evolution_cycles) + 1:03d}",
-            "type": "LATENCY_BOTTLENECK",
-            "agent_id": "orchestrator",
-            "target_query_pattern": "dynamic_analytical_computation",
-            "root_cause_context": "Algorithmic execution profile exceeded standard latency SLA."
-        }
+        unresolved = failure_detector.get_unresolved_weaknesses()
+        target_failure = simulated_failure or (
+            unresolved[-1] if unresolved else {
+                "anomaly_id": f"anom_auto_{len(self.evolution_cycles) + 1:03d}",
+                "type": "LATENCY_BOTTLENECK",
+                "agent_id": "orchestrator",
+                "target_query_pattern": "dynamic_analytical_computation",
+                "root_cause_context": "Algorithmic execution profile exceeded standard latency SLA."
+            }
+        )
+        hypotheses = hypothesis_engine.generate_hypotheses(target_failure)
 
         # 2. Define Domain-Agnostic Evolution Target
         if custom_target:
@@ -87,6 +91,7 @@ class EvolutionManager:
             "cognitive_version": exp_res["cognitive_version"],
             "baseline_metrics": exp_res["baseline_metrics"],
             "winner": exp_res["winner"],
+            "hypotheses_considered": len(hypotheses),
             "total_candidates_evaluated": len(exp_res["candidates_evaluated"]),
             "improvement_ledger_status": "RECORDED_IN_LEDGER",
             "status": "HOT_PATCH_VERIFIED_AND_APPLIED" if exp_res["promoted"] else "REVERTED_BASELINE_PRESERVED"

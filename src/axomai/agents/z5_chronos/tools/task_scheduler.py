@@ -5,10 +5,14 @@ with persistent state in local storage.
 """
 
 import json
+import logging
+import threading
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 from axomai.config import settings
+
+logger = logging.getLogger(__name__)
 
 class TaskScheduler:
     """Enterprise workflow scheduler and background task registry."""
@@ -16,6 +20,9 @@ class TaskScheduler:
     def __init__(self):
         self.jobs_file = settings.STORAGE_DIR / "chronos_jobs.json"
         self.jobs_file.parent.mkdir(parents=True, exist_ok=True)
+        self._stop_event = threading.Event()
+        self._daemon_thread: Optional[threading.Thread] = None
+        self._lock = threading.RLock()
         if not self.jobs_file.exists():
             self._init_default_jobs()
 
@@ -101,14 +108,72 @@ class TaskScheduler:
         return new_job
 
     def trigger_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        jobs = self._load_jobs()
-        for j in jobs:
-            if j["job_id"] == job_id:
-                j["last_run"] = datetime.utcnow().isoformat()
-                j["status"] = "COMPLETED_SUCCESSFULLY"
+        with self._lock:
+            jobs = self._load_jobs()
+            for j in jobs:
+                if j["job_id"] == job_id:
+                    now = datetime.utcnow()
+                    j["last_run"] = now.isoformat()
+                    j["next_run"] = (now + timedelta(hours=24)).isoformat()
+                    j["status"] = "COMPLETED_SUCCESSFULLY"
+                    self._save_jobs(jobs)
+                    return j
+            return None
+
+    def run_due_jobs(self) -> List[Dict[str, Any]]:
+        """Checks active jobs whose next_run <= now and triggers them."""
+        now = datetime.utcnow()
+        triggered: List[Dict[str, Any]] = []
+        with self._lock:
+            jobs = self._load_jobs()
+            changed = False
+            for j in jobs:
+                if j.get("status") not in ("ACTIVE", "COMPLETED_SUCCESSFULLY"):
+                    continue
+                next_run_str = j.get("next_run")
+                if not next_run_str:
+                    continue
+                try:
+                    next_run_dt = datetime.fromisoformat(next_run_str)
+                except ValueError:
+                    continue
+                if next_run_dt <= now:
+                    j["last_run"] = now.isoformat()
+                    j["next_run"] = (now + timedelta(hours=24)).isoformat()
+                    j["status"] = "ACTIVE"
+                    triggered.append(dict(j))
+                    changed = True
+            if changed:
                 self._save_jobs(jobs)
-                return j
-        return None
+        if triggered:
+            logger.info("Chronos daemon triggered %d due job(s).", len(triggered))
+        return triggered
+
+    def start_background_daemon(self, poll_interval_seconds: int = 60) -> None:
+        """Starts the background scheduler daemon thread if not already running."""
+        if self._daemon_thread and self._daemon_thread.is_alive():
+            return
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            while not self._stop_event.wait(timeout=max(1, poll_interval_seconds)):
+                try:
+                    self.run_due_jobs()
+                except Exception as exc:
+                    logger.warning("Chronos daemon poll error: %s", exc)
+
+        self._daemon_thread = threading.Thread(
+            target=_loop,
+            name="chronos-scheduler-daemon",
+            daemon=True,
+        )
+        self._daemon_thread.start()
+
+    def stop_background_daemon(self) -> None:
+        """Signals the background scheduler daemon thread to stop."""
+        self._stop_event.set()
+        if self._daemon_thread and self._daemon_thread.is_alive():
+            self._daemon_thread.join(timeout=2.0)
 
 task_scheduler = TaskScheduler()
 

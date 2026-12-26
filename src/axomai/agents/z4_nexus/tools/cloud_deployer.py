@@ -26,8 +26,8 @@ class CloudDeployer:
         health check specifications, and simulated live preview URL.
         """
         clean_name = re.sub(r'[^a-zA-Z0-9_-]', '-', project_name).lower()
-        app_hash = hashlib.md5(clean_name.encode()).hexdigest()[:8]
-        preview_url = f"https://{clean_name}-{app_hash}.up.railway.app" if target_platform == "railway" else f"https://{clean_name}-{app_hash}.vercel.app"
+        app_hash = hashlib.sha256(clean_name.encode()).hexdigest()[:8]
+        suggested_domain = f"https://{clean_name}-{app_hash}.up.railway.app" if target_platform == "railway" else f"https://{clean_name}-{app_hash}.vercel.app"
 
         system_prompt = (
             "You are Z4 Nexus Chief DevOps & Cloud Infrastructure Engineer. "
@@ -44,14 +44,14 @@ class CloudDeployer:
             f"Project: {clean_name}\n"
             f"Stack: {stack_description}\n"
             f"Target Platform: {target_platform}\n"
-            f"Preview URL: {preview_url}\n\n"
+            f"Suggested Target Domain: {suggested_domain}\n\n"
             "Provide complete manifests and step-by-step deployment instructions."
         )
 
         if not llm_brain.is_available:
             dossier = (
                 f"### 🚀 Cloud Deployment Plan: `{clean_name}`\n\n"
-                f"**Target:** `{target_platform.upper()}` | **Live Preview:** [{preview_url}]({preview_url})\n\n"
+                f"**Target:** `{target_platform.upper()}` | **Suggested Domain (post-deploy):** `{suggested_domain}`\n\n"
                 f"```dockerfile\nFROM python:3.11-slim\nWORKDIR /app\nCOPY . .\nRUN pip install -r requirements.txt\nCMD [\"uvicorn\", \"main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"]\n```"
             )
         else:
@@ -59,9 +59,10 @@ class CloudDeployer:
 
         return {
             "status": "DEPLOYMENT_MANIFESTS_READY",
+            "deployed": False,
             "project_name": clean_name,
             "platform": target_platform,
-            "preview_url": preview_url,
+            "suggested_domain": suggested_domain,
             "health_endpoint": "/api/health",
             "deployment_dossier": dossier
         }

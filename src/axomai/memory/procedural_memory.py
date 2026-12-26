@@ -4,6 +4,7 @@ Stores executable skills, specialized algorithms, and autonomous tools
 invented by AxomAI agents, making them permanently available across the fleet.
 """
 
+import ast
 import sqlite3
 import json
 from datetime import datetime
@@ -154,6 +155,14 @@ class ProceduralMemory:
         code = row["code_snippet"]
         scope = {}
         try:
+            # AST validation before sandboxed execution: block dunder access & dangerous calls
+            tree = ast.parse(code, mode="exec")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+                    raise ValueError(f"Disallowed dunder attribute access: '{node.attr}'")
+                if isinstance(node, ast.Name) and node.id in {"eval", "exec", "compile", "open", "__import__", "globals", "locals", "vars", "getattr", "setattr", "delattr"}:
+                    raise ValueError(f"Disallowed builtin reference: '{node.id}'")
+
             # Safe execution sandbox for pure mathematical/analytical python functions
             def _safe_import(name, *args, **kwargs):
                 allowed = {"math", "json", "re", "datetime", "typing"}

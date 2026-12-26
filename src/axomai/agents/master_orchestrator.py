@@ -1306,43 +1306,113 @@ class MasterOrchestrator:
 
         elif chosen_agent == "autonomous_learn":
             # Delegate to Autonomous Internet Continuous Learner
-            yield from self._stream_autonomous_learning(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_autonomous_learning(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="autonomous_learn",
+            )
 
         elif chosen_agent == "procedural_develop":
             # Delegate to Autonomous Tool Synthesizer & Code Developer
-            yield from self._stream_procedural_development(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_procedural_development(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="procedural_develop",
+            )
 
         elif chosen_agent == "memory_recall":
             # Delegate to 5-Tier Unified Cognitive Hyper-Memory Hub
-            yield from self._stream_memory_brief(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_memory_brief(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="memory_recall",
+            )
 
         elif chosen_agent == "subconscious_sleep":
             # Delegate to Subconscious Sleep & Memory Consolidation Daemon
-            yield from self._stream_subconscious_sleep(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_subconscious_sleep(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="subconscious_sleep",
+            )
 
         elif chosen_agent == "axomiq_benchmark":
             # Delegate to AXOMIQ Benchmark Suite (Visible vs Hidden Generalization Splits)
-            yield from self._stream_axomiq_benchmark(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_axomiq_benchmark(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="axomiq_benchmark",
+            )
 
         elif chosen_agent == "experiment_ledger":
             # Delegate to Autonomous Improvement Ledger & Versioned Cognition
-            yield from self._stream_experiment_ledger(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_experiment_ledger(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="experiment_ledger",
+            )
 
         elif chosen_agent == "proactive_pulse":
             # Delegate to Autonomous Heartbeat & Inner Monologue
-            yield from self._stream_proactive_pulse(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_proactive_pulse(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="proactive_pulse",
+            )
 
         elif chosen_agent == "metamorphosis":
             # Delegate to Code Metamorphosis & Self-Patcher
-            yield from self._stream_metamorphosis(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_metamorphosis(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="metamorphosis",
+            )
 
         elif chosen_agent == "swarm_hive":
             # Delegate to Ephemeral Swarm Spawner & Consensus
-            yield from self._stream_swarm_hive(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_swarm_hive(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="swarm_hive",
+            )
 
         elif chosen_agent == "agency_vitals":
             # Delegate to Digital Agency & Host Hardware Telemetry
-            yield from self._stream_agency_vitals(query=query)
+            yield from self._execute_with_sentinel_guard(
+                self._stream_agency_vitals(query=query),
+                query=query,
+                session_id=session_id,
+                is_auto=is_auto,
+                routing_reason=routing_reason,
+                agent_id="agency_vitals",
+            )
 
         elif chosen_agent == "z4":
             # Delegate to Z4 Nexus (Code & API Engine)

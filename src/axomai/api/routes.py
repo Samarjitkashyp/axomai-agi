@@ -1203,20 +1203,42 @@ def simulate_war_game(strategic_goal: str, num_scenarios: int = 5, horizon_days:
     return res
 
 @router.post("/sovereignty/micro-swarm")
-def dispatch_micro_swarm(mission_title: str, target_count: int = 6):
+def dispatch_micro_swarm(
+    mission_title: str,
+    target_count: int = 6,
+    slices: Optional[List[Dict[str, Any]]] = None,
+):
     """
     Deploys an ephemeral army of micro-workers, aggregates consensus, logs to memory,
     and purges all workers from RAM.
     """
-    mock_slices = [
-        {"domain": "energy", "capacity_kw": 250.0 + i * 50.0} if i % 3 == 0
-        else ({"domain": "logistics", "distance_km": 600.0 + i * 150.0} if i % 3 == 1
-        else {"domain": "fx_hedging", "spot_fx": 85.0 + i * 0.5})
-        for i in range(target_count)
-    ]
+    if slices:
+        target_slices = slices
+    else:
+        title_l = mission_title.lower()
+        domains = []
+        if any(k in title_l for k in ("energy", "grid", "solar", "power")):
+            domains.append("energy")
+        if any(k in title_l for k in ("logistics", "transport", "cargo", "supply", "tea")):
+            domains.append("logistics")
+        if any(k in title_l for k in ("fx", "currency", "hedge", "forex", "export")):
+            domains.append("fx_hedging")
+        if not domains:
+            domains = ["energy", "logistics", "fx_hedging"]
+
+        target_slices = []
+        for i in range(max(1, target_count)):
+            d = domains[i % len(domains)]
+            if d == "energy":
+                target_slices.append({"domain": "energy", "capacity_kw": 250.0 + i * 50.0, "mission": mission_title})
+            elif d == "logistics":
+                target_slices.append({"domain": "logistics", "distance_km": 600.0 + i * 150.0, "mission": mission_title})
+            else:
+                target_slices.append({"domain": "fx_hedging", "spot_fx": 85.0 + i * 0.5, "mission": mission_title})
+
     res = micro_swarm_commander.dispatch_micro_swarm_army(
         mission_title=mission_title,
-        target_slices=mock_slices
+        target_slices=target_slices,
     )
     return res
 
@@ -1308,15 +1330,15 @@ async def web_gate_approve_and_resume(gate_id: str, otp_token: Optional[str] = N
     return security_gate_protocol.approve_and_resume_gate(gate_id=gate_id, auth_token_or_confirmation=otp_token)
 
 @router.post("/web-operator/multi-tab-scrape")
-async def web_multi_tab_scrape(
+def web_multi_tab_scrape(
     mission_title: str = "Cross-Portal Data Extraction",
     portals: Optional[List[Dict[str, str]]] = None
 ):
     """Coordinates parallel multi-tab scraping and document aggregation across portals."""
     default_portals = portals or [
-        {"name": "Discom Utility Billing Portal", "url": "mock://discom.assam.gov.in"},
-        {"name": "Guwahati Tea Auction Committee", "url": "mock://gtac.assam.gov.in"},
-        {"name": "Brahmaputra Water Resources Gauge Network", "url": "mock://wrd.assam.gov.in"}
+        {"name": "APDCL Power Utility Portal", "url": "https://www.apdcl.org/"},
+        {"name": "Assam State Government Portal", "url": "https://assam.gov.in/"},
+        {"name": "Assam Water Resources Department", "url": "https://waterresources.assam.gov.in/"}
     ]
     return multi_tab_swarm_coordinator.execute_multi_portal_scrape(
         mission_title=mission_title,

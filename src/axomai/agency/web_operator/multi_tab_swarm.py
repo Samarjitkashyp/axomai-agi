@@ -6,6 +6,7 @@ hydrology gauge network, commodity mandi, and tender notice boards).
 """
 
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 from axomai.agency.web_operator.browser_navigator import browser_navigator, AutonomousBrowserNavigator
@@ -31,19 +32,28 @@ class MultiTabSwarmCoordinator:
         now = datetime.now(timezone.utc).isoformat()
         results: List[Dict[str, Any]] = []
 
-        for p in target_portals:
-            url = p.get("url", "mock://portal")
-            portal_name = p.get("name", "Target Portal")
-            
+        def _visit(portal: Dict[str, str]) -> Dict[str, Any]:
+            url = portal.get("url", "")
+            portal_name = portal.get("name", "Target Portal")
             nav_res = self.navigator.navigate_and_inspect(url)
-            results.append({
+            return {
                 "portal_name": portal_name,
                 "url": url,
                 "status": nav_res.get("status", "SUCCESS"),
                 "title": nav_res.get("title", portal_name),
                 "forms_found": nav_res.get("forms_detected_count", 0),
-                "tables_found": nav_res.get("tables_detected", 0)
-            })
+                "tables_found": nav_res.get("tables_detected", 0),
+                "error": nav_res.get("error"),
+            }
+
+        max_workers = max(1, min(6, len(target_portals)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {pool.submit(_visit, p): idx for idx, p in enumerate(target_portals)}
+            ordered: Dict[int, Dict[str, Any]] = {}
+            for fut in as_completed(futures):
+                idx = futures[fut]
+                ordered[idx] = fut.result()
+            results = [ordered[i] for i in range(len(target_portals))]
 
         duration_ms = round((time.time() - t0) * 1000, 2)
         

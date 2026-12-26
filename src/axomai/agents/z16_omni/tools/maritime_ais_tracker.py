@@ -5,6 +5,8 @@ ETA drift, and maritime chokepoint transit delays.
 """
 
 import datetime
+import hashlib
+import os
 from typing import Dict, Any, List
 
 class MaritimeAISTracker:
@@ -44,9 +46,9 @@ class MaritimeAISTracker:
         self.vessel_fleet[vessel_id.lower()] = vessel_data
 
     def synthesize_vessel(self, vessel_id: str) -> Dict[str, Any]:
-        """Dynamically synthesizes realistic AIS transponder telemetry for ANY vessel."""
+        """Deterministically synthesizes baseline AIS transponder telemetry when no live AIS feed is connected."""
         v_clean = vessel_id.upper().replace("_", " ")
-        mmsi_hash = abs(hash(vessel_id)) % 900000000 + 100000000
+        mmsi_hash = int(hashlib.sha256(vessel_id.encode("utf-8")).hexdigest()[:8], 16) % 900000000 + 100000000
         now = datetime.datetime.now(datetime.timezone.utc)
         sched = now + datetime.timedelta(days=3)
         proj = sched + datetime.timedelta(hours=6)
@@ -61,7 +63,8 @@ class MaritimeAISTracker:
             "course_over_ground_deg": 245.0,
             "destination_port": "Global Destination Hub",
             "scheduled_eta": sched.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "projected_eta": proj.strftime("%Y-%m-%dT%H:%M:%SZ")
+            "projected_eta": proj.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "telemetry_source": "SYNTHESIZED_BASELINE" if not os.getenv("AISSTREAM_API_KEY") else "AISSTREAM_CONFIGURED",
         }
 
     def track_vessel_telemetry(self, vessel_id: str = "msc_assam_express") -> Dict[str, Any]:

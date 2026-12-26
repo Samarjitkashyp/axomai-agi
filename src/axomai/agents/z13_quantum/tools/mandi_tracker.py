@@ -108,12 +108,51 @@ class MandiTracker:
                     }
         return None
 
+    def fetch_live_commodity_quote(self, query: str) -> Optional[Dict[str, Any]]:
+        """Attempts to fetch live global commodity futures quote via Yahoo Finance public endpoint."""
+        symbol_map = {
+            "gold": ("GC=F", "USD/oz"),
+            "silver": ("SI=F", "USD/oz"),
+            "crude": ("CL=F", "USD/bbl"),
+            "oil": ("CL=F", "USD/bbl"),
+            "copper": ("HG=F", "USD/lb"),
+            "wheat": ("ZW=F", "USd/bu"),
+            "corn": ("ZC=F", "USd/bu"),
+            "maize": ("ZC=F", "USd/bu"),
+            "soybean": ("ZS=F", "USd/bu"),
+            "sugar": ("SB=F", "USd/lb"),
+            "coffee": ("KC=F", "USd/lb"),
+            "cotton": ("CT=F", "USd/lb"),
+        }
+        q_lower = query.lower()
+        for key, (sym, unit) in symbol_map.items():
+            if key in q_lower:
+                try:
+                    import httpx
+                    with httpx.Client(timeout=4.0, headers={"User-Agent": "AxomAI-AGI/1.0"}) as client:
+                        resp = client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=1d&interval=1d")
+                        if resp.status_code == 200:
+                            meta = resp.json()["chart"]["result"][0]["meta"]
+                            price = meta.get("regularMarketPrice")
+                            if price is not None:
+                                return {
+                                    "commodity": f"{key.title()} Futures ({sym})",
+                                    "market": "Yahoo Finance Live Global Futures",
+                                    "live_price": price,
+                                    "unit": unit,
+                                    "source": "LIVE_API",
+                                }
+                except Exception:
+                    pass
+        return None
+
     def get_benchmarks(self, query: str = "") -> List[Dict[str, Any]]:
         if not query:
             return self.benchmarks
             
         q_lower = query.lower()
-        
+        live_quote = self.fetch_live_commodity_quote(query)
+
         # Check if query requests an unlisted commodity
         synthesized = self.synthesize_commodity(query)
         if synthesized and not any(b["commodity"].lower() == synthesized["commodity"].lower() for b in self.benchmarks):
@@ -124,6 +163,9 @@ class MandiTracker:
             match_score = sum(1 for w in q_lower.split() if w in b["commodity"].lower() or w in b["market"].lower())
             scored.append((match_score, b))
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [b for _, b in scored]
+        results = [b for _, b in scored]
+        if live_quote:
+            results.insert(0, live_quote)
+        return results
 
 mandi_tracker = MandiTracker()

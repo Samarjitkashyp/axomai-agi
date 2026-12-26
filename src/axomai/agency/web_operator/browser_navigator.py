@@ -15,6 +15,9 @@ from urllib.parse import urljoin
 
 from axomai.config import settings
 from axomai.agency.web_operator.security_gate_protocol import security_gate_protocol
+from axomai.supervision.autonomy_governor import AutonomyGovernor, AutonomyTier
+
+_autonomy_governor = AutonomyGovernor()
 
 DOWNLOADS_DIR = settings.STORAGE_DIR / "downloads"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -36,9 +39,16 @@ class AutonomousBrowserNavigator:
         t0 = time.time()
         now = datetime.now(timezone.utc).isoformat()
 
-        # Handle local or test URLs gracefully
-        if url.startswith("http://test.local") or url.startswith("mock://"):
+        # Validate URL scheme
+        if url.startswith("http://test.local"):
             return self._mock_navigation(url)
+        if not url.startswith(("http://", "https://")):
+            return {
+                "url": url,
+                "error": f"Unsupported URL scheme for '{url}'. Only http:// and https:// are permitted.",
+                "status": "UNSUPPORTED_SCHEME",
+                "timestamp": now,
+            }
 
         try:
             with httpx.Client(timeout=10.0, follow_redirects=True, headers=self.session_headers) as client:
@@ -120,8 +130,24 @@ class AutonomousBrowserNavigator:
         t0 = time.time()
         now = datetime.now(timezone.utc).isoformat()
 
-        # Handle mock/test environments
-        if target_url.startswith("http://test.local") or target_url.startswith("mock://"):
+        # Autonomy Governor blast-radius check before form submission
+        gov_verdict = _autonomy_governor.evaluate_action(
+            action_name="submit_web_form",
+            target_resource=action_url,
+            blast_radius="CONTAINED_LOCAL" if target_url.startswith("http://test.local") else "EXTERNAL_PORTAL",
+            reversibility="ROLLBACK_SUPPORTED" if method.upper() == "GET" else "IRREVERSIBLE",
+        )
+        if gov_verdict["tier"] == AutonomyTier.BLOCKED_UNSAFE:
+            return {
+                "target_url": target_url,
+                "action_url": action_url,
+                "status": "BLOCKED_BY_AUTONOMY_GOVERNOR",
+                "reason": gov_verdict["reason"],
+                "timestamp": now,
+            }
+
+        # Handle local test environments
+        if target_url.startswith("http://test.local"):
             return {
                 "target_url": target_url,
                 "action_url": action_url,

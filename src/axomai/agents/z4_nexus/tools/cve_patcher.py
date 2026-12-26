@@ -6,6 +6,7 @@ vulnerability databases and generates non-breaking automated upgrade patches.
 
 import re
 import json
+import httpx
 from typing import Dict, Any, List, Optional
 from axomai.core.llm import llm_brain
 
@@ -22,7 +23,32 @@ KNOWN_CVE_REGISTRY = {
 }
 
 class CVEPatcher:
-    """Automated dependency vulnerability scanner and patcher."""
+    """Automated dependency vulnerability scanner and patcher (OSV.dev live + local fallback)."""
+
+    def _query_osv_live(self, package_name: str, version: str, ecosystem: str) -> Optional[Dict[str, Any]]:
+        """Queries OSV.dev API for live vulnerability advisories when a pinned version is available."""
+        clean_ver = re.sub(r'^[=~^<>!]+', '', version.strip())
+        if not clean_ver or clean_ver == "any":
+            return None
+        try:
+            with httpx.Client(timeout=3.0) as client:
+                resp = client.post(
+                    "https://api.osv.dev/v1/query",
+                    json={"version": clean_ver, "package": {"name": package_name, "ecosystem": ecosystem}},
+                )
+                if resp.status_code == 200:
+                    vulns = resp.json().get("vulns") or []
+                    if vulns:
+                        top = vulns[0]
+                        return {
+                            "cve_id": top.get("id", "OSV-ADVISORY"),
+                            "severity": "HIGH",
+                            "description": (top.get("summary") or top.get("details") or "Live OSV advisory matched")[:140],
+                            "safe_version": f">{clean_ver}",
+                        }
+        except Exception:
+            pass
+        return None
 
     def scan_and_patch(self, manifest_content: str, manifest_type: str = "requirements.txt") -> Dict[str, Any]:
         """
@@ -48,6 +74,17 @@ class CVEPatcher:
                             "description": cve_info["desc"]
                         })
                         deps[pkg] = cve_info["safe"].lstrip(">=")
+                    else:
+                        live = self._query_osv_live(pkg, str(ver), "npm")
+                        if live:
+                            findings.append({
+                                "package": pkg,
+                                "installed": ver,
+                                "safe_version": live["safe_version"],
+                                "cve_id": live["cve_id"],
+                                "severity": live["severity"],
+                                "description": live["description"],
+                            })
                 data["dependencies"] = deps
                 patched_content = json.dumps(data, indent=2)
             except Exception:
@@ -76,6 +113,16 @@ class CVEPatcher:
                         })
                         patched_lines.append(f"{pkg_name}{cve_info['safe']}")
                     else:
+                        live = self._query_osv_live(pkg_name, current_ver, "PyPI")
+                        if live:
+                            findings.append({
+                                "package": pkg_name,
+                                "installed": current_ver or "any",
+                                "safe_version": live["safe_version"],
+                                "cve_id": live["cve_id"],
+                                "severity": live["severity"],
+                                "description": live["description"],
+                            })
                         patched_lines.append(line)
                 else:
                     patched_lines.append(line)

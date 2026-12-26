@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
@@ -7,13 +8,26 @@ from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
 from axomai.config import settings
 from axomai.api.routes import router as api_router
+from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler
 
 BASE_DIR = Path(__file__).resolve().parent
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manage background daemons across FastAPI startup and shutdown."""
+    task_scheduler.start_background_daemon(poll_interval_seconds=60)
+    try:
+        yield
+    finally:
+        task_scheduler.stop_background_daemon()
+
 
 app = FastAPI(
     title="AxomAI AGI - Z1 Alpha Panel",
     description="Custom Visual Intelligence Panel for Z1 Alpha File Agent",
-    version="0.1.0"
+    version="0.1.0",
+    lifespan=lifespan,
 )
 
 # CORS middleware

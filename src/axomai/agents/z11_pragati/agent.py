@@ -9,6 +9,7 @@ from typing import Dict, Any, Generator, Optional, List
 
 from axomai.core.llm import llm_brain
 from axomai.agents.z11_pragati.tools.scheme_matcher import scheme_matcher
+from axomai.agents.z11_pragati.tools.sovereign_tender_feed import sovereign_tender_feed
 
 def normalize_markdown(text: str) -> str:
     """Ensures headings, tables, and lists always have clean double newlines."""
@@ -41,6 +42,8 @@ class Z11PragatiAgent:
         }
 
         matched = scheme_matcher.match_schemes(query)
+        feed_bundle = sovereign_tender_feed.fetch_feeds(query=query)
+        top_tenders = feed_bundle.get("items", [])[:4]
 
         meta_event = {
             "type": "meta",
@@ -49,7 +52,10 @@ class Z11PragatiAgent:
             "matched_schemes_count": len(matched),
             "top_scheme": matched[0]["scheme_name"] if matched else "National Policy Framework",
             "schemes": matched,
-            "tools_used": ["scheme_matcher"]
+            "tender_and_scheme_feeds": feed_bundle,
+            "feed_source": feed_bundle.get("source"),
+            "feed_fetched_at": feed_bundle.get("fetched_at"),
+            "tools_used": ["scheme_matcher", "sovereign_tender_feed"],
         }
         yield meta_event
 
@@ -57,12 +63,15 @@ class Z11PragatiAgent:
             f"You are Z11 Pragati, Chief Public Policy & Sovereign Governance Advisor.\n"
             f"User Goal: '{query}'\n\n"
             f"Matched Policy Subsidies & Regulatory Incentives:\n{str(matched)}\n\n"
+            f"Sovereign Procurement & Scheme Feed (source={feed_bundle.get('source')}, "
+            f"fetched_at={feed_bundle.get('fetched_at')}):\n{str(top_tenders)}\n\n"
             "Formulate an authoritative, official-grade Public Policy & Incentives Dossier in clean GitHub Markdown.\n\n"
             "CRITICAL FORMATTING INSTRUCTIONS:\n"
             "- Always place a blank line (\\n\\n) before every heading (##, ###).\n"
             "- Present Scheme Comparison as a clean GitHub Markdown Table with blank lines before and after:\n"
             "| Scheme Name | Jurisdiction / Department | Financial Benefit | Eligibility Criteria | Portal |\n"
             "| :--- | :--- | :--- | :--- | :--- |\n"
+            "- Include a dedicated Active Assam / CPPP / GeM Tenders & Provenance section citing exact portal URLs, `source`, and `fetched_at`.\n"
             "- Outline procedural step-by-step guidance for applying via Single Window Clearance / Official Portals.\n"
             "- Ensure every table row ends with a newline."
         )
@@ -84,6 +93,17 @@ class Z11PragatiAgent:
                 full_answer += (
                     f"| **{s['scheme_name']}** | {s.get('jurisdiction', '')} • {s['department']} | {s['financial_benefit']} | "
                     f"{s['eligibility']} | `{s['application_portal']}` |\n"
+                )
+            full_answer += (
+                f"\n#### 📡 Live Assam / CPPP / GeM Tender & Scheme Feed\n\n"
+                f"**Provenance:** `source={feed_bundle.get('source')}` | `fetched_at={feed_bundle.get('fetched_at')}`\n\n"
+                f"| Tender / Scheme ID | Title | Department | Portal URL | Source |\n"
+                f"| :--- | :--- | :--- | :--- | :--- |\n"
+            )
+            for item in top_tenders:
+                full_answer += (
+                    f"| `{item.get('tender_id')}` | {item.get('title')} | {item.get('department')} | "
+                    f"{item.get('portal_url')} | `{item.get('source')}` |\n"
                 )
             full_answer += (
                 f"\n#### 📑 Procedural Application Protocol:\n\n"

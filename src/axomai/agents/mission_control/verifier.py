@@ -25,6 +25,7 @@ class VerificationResult:
     missing_criteria: List[str] = field(default_factory=list)
     sanitized_output: str = ""
     sentinel_audit: Optional[Dict[str, Any]] = None
+    provenance_pins: List[str] = field(default_factory=list)
 
 class MissionVerifier:
     """Rigorous acceptance verifier for autonomous mission milestones."""
@@ -38,7 +39,8 @@ class MissionVerifier:
         milestone_title: str,
         milestone_objective: str,
         target_agent: str,
-        context_str: str = ""
+        context_str: str = "",
+        require_citations: Optional[bool] = None,
     ) -> VerificationResult:
         """
         Validates milestone output against acceptance criteria, length, substance, and security.
@@ -178,6 +180,23 @@ class MissionVerifier:
             missing_criteria.append("epistemic_truth_verified")
             feedback_notes.append(f"Epistemic factual conflict: {truth_diag}")
 
+        # 3c. Source-Citation & Provenance Pinning Verification (when citations expected)
+        citations_expected = self._expects_citations(
+            target_agent=agent_key,
+            milestone_title=milestone_title,
+            milestone_objective=milestone_objective,
+            context_str=context_str,
+            require_citations=require_citations,
+        )
+        provenance_pins: List[str] = []
+        if citations_expected:
+            prov_ok, provenance_pins, prov_diag = self._verify_source_provenance(clean_text)
+            if prov_ok:
+                criteria_met.append("source_provenance_pinned")
+            else:
+                missing_criteria.append("source_provenance_pinned")
+                feedback_notes.append(f"Source-citation/provenance pinning missing: {prov_diag}")
+
         # 4. Final Quality Score & Strict Zero-Tolerance Pass/Fail Verdict
         mandatory_criteria = {"non_empty_output", "substantive_length", "mathematical_consistency_verified"}
         if agent_key in ["z4", "z4_nexus", "coding"]:
@@ -188,6 +207,8 @@ class MissionVerifier:
             mandatory_criteria.add("quantitative_metrics_present")
         elif agent_key in ["z8", "z11", "legal", "compliance"]:
             mandatory_criteria.add("regulatory_framework_anchored")
+        if citations_expected:
+            mandatory_criteria.add("source_provenance_pinned")
 
         total_eval_points = len(criteria_met) + len(missing_criteria)
         quality_score = round(len(criteria_met) / max(total_eval_points, 1), 2)
@@ -210,8 +231,78 @@ class MissionVerifier:
             criteria_met=criteria_met,
             missing_criteria=missing_criteria,
             sanitized_output=sanitized_output,
-            sentinel_audit=sentinel_audit
+            sentinel_audit=sentinel_audit,
+            provenance_pins=provenance_pins,
         )
+
+    def _expects_citations(
+        self,
+        target_agent: str,
+        milestone_title: str,
+        milestone_objective: str,
+        context_str: str,
+        require_citations: Optional[bool],
+    ) -> bool:
+        """Determines whether source-citation and provenance pinning is expected."""
+        if require_citations is not None:
+            return bool(require_citations)
+
+        citation_agents = {
+            "z2", "z2_bravo", "research",
+            "z8", "z11", "z11_pragati",
+            "z16", "z16_omni",
+            "legal", "compliance", "policy", "geospatial",
+        }
+        if target_agent in citation_agents:
+            return True
+
+        combined = f"{milestone_title} {milestone_objective} {context_str}".lower()
+        citation_cues = (
+            "cite", "citation", "provenance", "source", "portal",
+            "tender", "scheme", "gauge", "fetched_at", "live_portal", "baseline_fallback",
+        )
+        return any(cue in combined for cue in citation_cues)
+
+    def _verify_source_provenance(self, text: str) -> Tuple[bool, List[str], str]:
+        """Validates that deliverables pin explicit source citations and provenance/timestamps."""
+        pins: List[str] = []
+
+        url_matches = re.findall(r"https?://[^\s\)\]>\"']+", text, flags=re.IGNORECASE)
+        gov_domain_matches = re.findall(r"\b[a-z0-9.-]+\.(?:gov\.in|nic\.in|org|edu)\b", text, flags=re.IGNORECASE)
+        labeled_source_matches = re.findall(
+            r"(?:source|portal|agency|reference|provenance)\s*[:=]\s*[^\n,;]+",
+            text,
+            flags=re.IGNORECASE,
+        )
+        bracket_citations = re.findall(r"\[(?:\d+|source:[^\]]+)\]", text, flags=re.IGNORECASE)
+
+        pins.extend(url_matches[:5])
+        pins.extend(d for d in gov_domain_matches[:5] if d not in pins)
+        pins.extend(s.strip() for s in labeled_source_matches[:5] if s.strip() not in pins)
+        pins.extend(bracket_citations[:5])
+
+        has_citation = bool(url_matches or gov_domain_matches or labeled_source_matches or bracket_citations)
+
+        provenance_tag_match = re.search(
+            r"\b(?:live_portal|baseline_fallback|fetched_at|LIVE_[A-Z0-9_]+|[A-Z0-9_]+_FALLBACK)\b",
+            text,
+        )
+        iso_timestamp_match = re.search(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?", text)
+
+        if provenance_tag_match:
+            pins.append(provenance_tag_match.group(0))
+        if iso_timestamp_match:
+            pins.append(iso_timestamp_match.group(0))
+
+        has_provenance_pin = bool(provenance_tag_match or iso_timestamp_match)
+
+        if not has_citation and not has_provenance_pin:
+            return False, pins, "Deliverable lacks both source/portal citations and provenance/timestamp tags."
+        if not has_citation:
+            return False, pins, "Deliverable lacks explicit source URL, domain, or citation label."
+        if not has_provenance_pin:
+            return False, pins, "Deliverable lacks provenance tag ('live_portal'/'baseline_fallback'/'fetched_at') or ISO date pin."
+        return True, pins, ""
 
     def _verify_mathematical_consistency(self, text: str) -> Tuple[bool, str]:
         """

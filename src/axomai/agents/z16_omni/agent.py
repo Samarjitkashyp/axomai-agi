@@ -16,6 +16,7 @@ from axomai.agents.z16_omni.tools.geospatial_impact_and_routing import geospatia
 from axomai.agents.z16_omni.tools.disaster_telemetry_feed import disaster_telemetry_feed
 from axomai.agents.z16_omni.tools.multi_site_comparator import multi_site_comparator
 from axomai.agents.z16_omni.tools.river_discharge_and_elevation import river_discharge_elevation
+from axomai.agents.z16_omni.tools.brahmaputra_gauge_feed import brahmaputra_gauge_feed
 from axomai.agents.z16_omni.tools.solar_wind_and_energy_grid import solar_wind_energy_grid
 from axomai.agents.z16_omni.tools.satellite_orbit_and_pass import satellite_orbit_pass
 from axomai.agents.z16_omni.tools.marine_ocean_state import marine_ocean_state
@@ -136,6 +137,7 @@ class Z16OmniAgent:
         )
         disaster_feed = disaster_telemetry_feed.fetch_seismic_and_aqi(lat, lng, target_loc)
         hydro_elev = river_discharge_elevation.fetch_hydrology_and_elevation(lat, lng, target_loc)
+        brahmaputra_gauge = brahmaputra_gauge_feed.fetch_gauge_telemetry(target_location=target_loc, lat=lat, lng=lng)
         energy_risk = solar_wind_energy_grid.evaluate_energy_and_composite_risk(
             lat=lat, lng=lng, target_location=target_loc,
             sar_flood=sar_flood, thermal_data=thermal_data, disaster_feed=disaster_feed
@@ -214,6 +216,7 @@ class Z16OmniAgent:
             "operational_impact": impact_res,
             "seismic_and_aqi": disaster_feed,
             "river_discharge_and_elevation": hydro_elev,
+            "brahmaputra_gauge_feed": brahmaputra_gauge,
             "solar_wind_and_composite_risk": energy_risk,
             "orbital_telemetry": orbit_pass,
             "multi_site_comparison": multi_site,
@@ -243,6 +246,7 @@ class Z16OmniAgent:
                 "geo_extractor_and_live_apis", "gis_map_export_builder",
                 "change_detection_engine", "geospatial_impact_routing",
                 "disaster_telemetry_feed", "multi_site_comparator", "river_discharge_elevation",
+                "brahmaputra_gauge_feed",
                 "solar_wind_energy_grid", "satellite_orbit_pass", "marine_ocean_state",
                 "geospatial_docx_briefing", "geospatial_html5_dashboard", "geofence_kml_exporter",
                 "carbon_agronomy_engine", "aviation_drone_corridor", "urban_heat_site_suitability",
@@ -283,6 +287,7 @@ class Z16OmniAgent:
             f"- **Live LEO Orbit & Solar Angle:** `{orbit_pass['leo_platform']}` @ `{orbit_pass['live_footprint_coords']}` (`{orbit_pass['ground_track_distance_km']} km` away, `{orbit_pass['source']}`) | Solar Elevation `{orbit_pass['solar_elevation_deg']}°`\n"
             f"- **Marine Sea-State ({marine_state['port_monitored']}):** Wave `{marine_state['wave_height_m']} m` | Swell `{marine_state['swell_height_m']} m` (`{marine_state['berthing_safety_tier']}` — `{marine_state['source']}`)\n"
             f"- **Terrain & River Discharge (GloFAS):** Elevation `{hydro_elev['elevation_meters_asl']} m ASL` | Discharge `{hydro_elev['river_discharge_today_m3s']} m³/s` (7D Max `{hydro_elev['river_discharge_7d_max_m3s']} m³/s` — `{hydro_elev['hydro_flood_tier']}`)\n"
+            f"- **CWC/ASDMA Brahmaputra Gauge ({brahmaputra_gauge['station_name']}):** Water Level `{brahmaputra_gauge['water_level_m']} m` (Warning `{brahmaputra_gauge['warning_level_m']} m` / Danger `{brahmaputra_gauge['danger_level_m']} m` — `{brahmaputra_gauge['flood_status']}`, `source={brahmaputra_gauge['source']}`, `fetched_at={brahmaputra_gauge['fetched_at']}`)\n"
             f"- **30D Rain Surge:** `{change_30d['precip_surge_pct']:+.1f}%` ({change_30d['change_verdict']})\n"
             f"- **Seismic (500km USGS):** `{disaster_feed['earthquake_count_500km']} events` (Max M`{disaster_feed['max_magnitude_500km']}` — `{disaster_feed['seismic_tier']}`)\n"
             f"- **NASA EONET Global Watch:** `{eonet_str}` (`{disaster_feed.get('eonet_source')}`)\n"

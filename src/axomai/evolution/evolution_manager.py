@@ -20,9 +20,15 @@ from axomai.cognition.self_model import self_model
 class EvolutionManager:
     """Master manager for autonomous domain-agnostic recursive self-evolution and code metamorphosis."""
 
-    def __init__(self):
+    def __init__(
+        self,
+        evaluation_harness: Optional[EvaluationHarness] = None,
+        regression_detector: Optional[RegressionDetector] = None,
+    ):
         self.evolution_cycles: List[Dict[str, Any]] = []
         self.lab = experiment_manager
+        self.evaluation_harness = evaluation_harness or EvaluationHarness()
+        self.regression_detector = regression_detector or RegressionDetector()
 
     def run_self_evolution_cycle(
         self,
@@ -79,7 +85,38 @@ class EvolutionManager:
         # 3. Execute Experiment via Domain-Agnostic ExperimentManager
         exp_res = self.lab.run_experiment(target)
 
-        # 4. Wrap result in full evolution telemetry
+        # 4. Promotion Gate: EvaluationHarness + RegressionDetector
+        promoted = bool(exp_res.get("promoted"))
+        eval_report: Optional[Dict[str, Any]] = None
+        regression_verdict: Dict[str, Any] = {
+            "decision": "SKIPPED_NO_CANDIDATE",
+            "passed": False,
+            "reason": "No candidate passed statistical experiment benchmark.",
+        }
+        status = "REVERTED_BASELINE_PRESERVED"
+
+        if promoted:
+            eval_report = self.evaluation_harness.run_benchmark(
+                version_tag=exp_res.get("cognitive_version", "candidate")
+            )
+            regression_verdict = self.regression_detector.compare_and_decide(eval_report)
+            if regression_verdict.get("passed", False):
+                status = "HOT_PATCH_VERIFIED_AND_APPLIED"
+            else:
+                promoted = False
+                status = "REVERTED_BY_REGRESSION_GATE"
+                if self.lab.improvement_history:
+                    last_entry = self.lab.improvement_history[-1]
+                    if last_entry.get("target_id") == target.target_id and last_entry.get("promoted"):
+                        last_entry["promoted"] = False
+                        last_entry["regression_gate_rejected"] = True
+                        self.lab.cognitive_version = last_entry.get(
+                            "baseline_version", self.lab.cognitive_version
+                        )
+                        self.lab.improvements_count = max(0, self.lab.improvements_count - 1)
+                        self.lab._save_ledger()
+
+        # 5. Wrap result in full evolution telemetry
         cycle_id = f"evo_cycle_{len(self.evolution_cycles) + 1:04d}"
         cycle_record = {
             "evolution_cycle_id": cycle_id,
@@ -87,14 +124,16 @@ class EvolutionManager:
             "duration_ms": exp_res["latency_total_ms"],
             "target_id": target.target_id,
             "domain": target.domain,
-            "promoted": exp_res["promoted"],
-            "cognitive_version": exp_res["cognitive_version"],
+            "promoted": promoted,
+            "cognitive_version": self.lab.cognitive_version,
             "baseline_metrics": exp_res["baseline_metrics"],
             "winner": exp_res["winner"],
             "hypotheses_considered": len(hypotheses),
             "total_candidates_evaluated": len(exp_res["candidates_evaluated"]),
+            "evaluation_report": eval_report,
+            "regression_verdict": regression_verdict,
             "improvement_ledger_status": "RECORDED_IN_LEDGER",
-            "status": "HOT_PATCH_VERIFIED_AND_APPLIED" if exp_res["promoted"] else "REVERTED_BASELINE_PRESERVED"
+            "status": status,
         }
 
         self.evolution_cycles.append(cycle_record)

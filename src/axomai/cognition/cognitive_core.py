@@ -15,6 +15,7 @@ from axomai.cognition.belief_manager import belief_manager, BeliefManager
 from axomai.cognition.goal_formation import cognitive_goal_formation, CognitiveGoalFormation
 from axomai.cognition.metacognitive_engine import metacognitive_engine
 from axomai.cognition.curiosity_engine import curiosity_engine
+from axomai.cognition.war_game_simulator import war_game_simulator
 from axomai.reasoning.reasoning_controller import reasoning_controller
 from axomai.proactive.perception_radar import perception_radar
 
@@ -115,6 +116,24 @@ class CognitiveCore:
                 for g in strategic_goals[:3]
             ]
             counterfactual_eval = self.world_model.simulate_counterfactual(candidate_actions)
+
+        # 4c. Strategic War-Game Simulation when strategic_goals exist
+        war_game_summary = None
+        if strategic_goals:
+            top_goal_title = str(strategic_goals[0].get("title") or "Strategic Objective")
+            try:
+                dossier = war_game_simulator.simulate_strategic_futures(strategic_goal=top_goal_title)
+                war_game_summary = {
+                    "simulation_id": dossier.get("simulation_id"),
+                    "strategic_goal": dossier.get("strategic_goal"),
+                    "branches_evaluated_count": dossier.get("branches_evaluated_count"),
+                    "composite_resilience_index": dossier.get("composite_resilience_index"),
+                    "projected_margin_retention_pct": dossier.get("projected_margin_retention_pct"),
+                    "optimal_battle_tested_path": dossier.get("optimal_battle_tested_path"),
+                }
+            except Exception as wg_err:
+                import logging
+                logging.getLogger(__name__).warning("War-game simulation failed: %s", wg_err)
 
         # 5. Autonomous Mission Dispatch & Chained Execution Loop (fail-closed Metacognitive + Risk-Tier + Budget gate)
         executed_mission = None
@@ -218,6 +237,7 @@ class CognitiveCore:
             "acquired_tools_count": len(acquired_tools),
             "acquired_tools": acquired_tools,
             "counterfactual_simulation": counterfactual_eval,
+            "war_game_summary": war_game_summary,
             "active_mission": executed_mission,
             "empirical_prediction": active_prediction,
             "world_model_entities": len(self.world_model.entities),

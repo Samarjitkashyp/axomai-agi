@@ -7,12 +7,15 @@ Enforces strict AGI self-improvement criteria:
 4. Historical benchmark ledger persistence in storage/evaluation_benchmarks.json.
 """
 
-import os
 import json
+import logging
+import os
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 from axomai.config import settings
+
+logger = logging.getLogger(__name__)
 
 BENCHMARK_LEDGER_PATH = settings.STORAGE_DIR / "evaluation_benchmarks.json"
 
@@ -30,7 +33,8 @@ class RegressionDetector:
         try:
             with open(self.ledger_path, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to load benchmark history from %s: %s", self.ledger_path, exc)
             return []
 
     def get_latest_baseline(self) -> Optional[Dict[str, Any]]:
@@ -128,6 +132,6 @@ class RegressionDetector:
         try:
             with open(self.ledger_path, "w", encoding="utf-8") as f:
                 json.dump(history, f, indent=2)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to save benchmark record to %s: %s", self.ledger_path, exc)
 

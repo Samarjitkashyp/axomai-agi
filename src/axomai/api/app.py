@@ -63,6 +63,11 @@ async def lifespan(app: FastAPI):
                     subconscious_consolidation.run_consolidation_cycle(idle_mode=True)
                 except Exception as exc:
                     logger.warning("Subconscious consolidation in ephemeral doc sweeper failed: %s", exc)
+                try:
+                    from axomai.memory.memory_consolidator import memory_consolidator
+                    memory_consolidator.consolidate()
+                except Exception as exc:
+                    logger.warning("Memory consolidator in ephemeral doc sweeper failed: %s", exc)
 
     sweeper_thread = threading.Thread(target=_ephemeral_doc_sweeper, name="ephemeral-doc-sweeper", daemon=True)
     sweeper_thread.start()

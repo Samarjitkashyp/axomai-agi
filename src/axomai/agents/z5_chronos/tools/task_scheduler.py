@@ -112,6 +112,20 @@ class TaskScheduler:
         self._save_jobs(jobs)
         return new_job
 
+    @staticmethod
+    def _compute_next_run(cron_expression: str, now: datetime) -> datetime:
+        """Computes next run datetime from standard 5-field cron (supports */N min/hr, daily, weekly)."""
+        parts = (cron_expression or "").strip().split()
+        if len(parts) == 5:
+            minute_f, hour_f, _dom, _mon, dow_f = parts
+            if minute_f.startswith("*/") and minute_f[2:].isdigit():
+                return now + timedelta(minutes=max(1, int(minute_f[2:])))
+            if hour_f.startswith("*/") and hour_f[2:].isdigit():
+                return now + timedelta(hours=max(1, int(hour_f[2:])))
+            if dow_f != "*":
+                return now + timedelta(days=7)
+        return now + timedelta(hours=24)
+
     def _execute_job_action(self, job: Dict[str, Any]) -> Dict[str, Any]:
         """Runs registered orchestrator executor if present and annotates job metadata."""
         if self._executor is not None:
@@ -143,10 +157,11 @@ class TaskScheduler:
             jobs = self._load_jobs()
             for j in jobs:
                 if j["job_id"] == job_id:
+                    exec_mode = target_job.get("execution_mode", "SCHEDULE_UPDATED")
                     j["last_run"] = now.isoformat()
-                    j["next_run"] = (now + timedelta(hours=24)).isoformat()
-                    j["status"] = "COMPLETED_SUCCESSFULLY"
-                    j["execution_mode"] = target_job.get("execution_mode", "SCHEDULE_UPDATED")
+                    j["next_run"] = self._compute_next_run(j.get("cron_expression", ""), now).isoformat()
+                    j["status"] = "FAILED" if exec_mode == "ORCHESTRATOR_ERROR" else "COMPLETED_SUCCESSFULLY"
+                    j["execution_mode"] = exec_mode
                     if "last_result_preview" in target_job:
                         j["last_result_preview"] = target_job["last_result_preview"]
                     self._save_jobs(jobs)
@@ -187,10 +202,11 @@ class TaskScheduler:
             for j in jobs:
                 if j["job_id"] in exec_map:
                     res = exec_map[j["job_id"]]
+                    exec_mode = res.get("execution_mode", "SCHEDULE_UPDATED")
                     j["last_run"] = now.isoformat()
-                    j["next_run"] = (now + timedelta(hours=24)).isoformat()
-                    j["status"] = "ACTIVE"
-                    j["execution_mode"] = res.get("execution_mode", "SCHEDULE_UPDATED")
+                    j["next_run"] = self._compute_next_run(j.get("cron_expression", ""), now).isoformat()
+                    j["status"] = "ERROR" if exec_mode == "ORCHESTRATOR_ERROR" else "ACTIVE"
+                    j["execution_mode"] = exec_mode
                     if "last_result_preview" in res:
                         j["last_result_preview"] = res["last_result_preview"]
             self._save_jobs(jobs)

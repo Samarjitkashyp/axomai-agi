@@ -4,6 +4,7 @@ Supports connecting to live databases (PostgreSQL, SQLite, MySQL, DuckDB),
 inspecting live schemas (tables & columns), and executing sandboxed analytical queries.
 """
 
+import json
 import sqlite3
 import pandas as pd
 from pathlib import Path
@@ -103,6 +104,56 @@ class DatabaseConnector:
         self.pending_actions: Dict[str, Dict[str, Any]] = {}
         if not self.demo_db_path.exists():
             create_demo_relational_database(self.demo_db_path)
+        self._init_approvals_table()
+
+    def _init_approvals_table(self) -> None:
+        conn = sqlite3.connect(self.demo_db_path)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pending_approvals (
+                action_id TEXT PRIMARY KEY,
+                sql TEXT NOT NULL,
+                sql_hash TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                proposal_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+    def _save_pending_action(self, action_id: str, entry: Dict[str, Any]) -> None:
+        self.pending_actions[action_id] = entry
+        conn = sqlite3.connect(self.demo_db_path)
+        conn.execute(
+            "INSERT OR REPLACE INTO pending_approvals(action_id, sql, sql_hash, expires_at, proposal_json) VALUES (?, ?, ?, ?, ?)",
+            (action_id, entry["sql"], entry["sql_hash"], float(entry["expires_at"]), json.dumps(entry["proposal"])),
+        )
+        conn.commit()
+        conn.close()
+
+    def _pop_pending_action(self, action_id: str) -> Optional[Dict[str, Any]]:
+        if action_id in self.pending_actions:
+            entry = self.pending_actions.pop(action_id)
+        else:
+            entry = None
+        conn = sqlite3.connect(self.demo_db_path)
+        row = conn.execute(
+            "SELECT sql, sql_hash, expires_at, proposal_json FROM pending_approvals WHERE action_id = ?",
+            (action_id,),
+        ).fetchone()
+        if row:
+            conn.execute("DELETE FROM pending_approvals WHERE action_id = ?", (action_id,))
+            conn.commit()
+            if entry is None:
+                entry = {
+                    "sql": row[0],
+                    "sql_hash": row[1],
+                    "expires_at": float(row[2]),
+                    "proposal": json.loads(row[3]),
+                }
+        conn.close()
+        return entry
 
     def get_relational_tables(self) -> Dict[str, pd.DataFrame]:
         """Loads relational tables (customers, products, orders) into DataFrames."""
@@ -205,12 +256,19 @@ class DatabaseConnector:
                     "requires_approval": True
                 }
                 import hashlib, time
-                self.pending_actions[action_id] = {
-                    "sql": sql,
-                    "sql_hash": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
-                    "expires_at": time.time() + 300.0,
-                    "proposal": proposal,
-                }
+                action_id = f"act_{uuid.uuid4().hex[:16]}"
+                proposal["action_id"] = action_id
+                sql_hash = hashlib.sha256(sql.encode("utf-8")).hexdigest()
+                proposal["sql_hash"] = sql_hash
+                self._save_pending_action(
+                    action_id,
+                    {
+                        "sql": sql,
+                        "sql_hash": sql_hash,
+                        "expires_at": time.time() + 300.0,
+                        "proposal": proposal,
+                    },
+                )
                 return proposal
 
         # Check for Customer discount or region update
@@ -255,12 +313,19 @@ class DatabaseConnector:
                 "requires_approval": True
             }
             import hashlib, time
-            self.pending_actions[action_id] = {
-                "sql": sql,
-                "sql_hash": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
-                "expires_at": time.time() + 300.0,
-                "proposal": proposal,
-            }
+            action_id = f"act_{uuid.uuid4().hex[:16]}"
+            proposal["action_id"] = action_id
+            sql_hash = hashlib.sha256(sql.encode("utf-8")).hexdigest()
+            proposal["sql_hash"] = sql_hash
+            self._save_pending_action(
+                action_id,
+                {
+                    "sql": sql,
+                    "sql_hash": sql_hash,
+                    "expires_at": time.time() + 300.0,
+                    "proposal": proposal,
+                },
+            )
             return proposal
 
         return None
@@ -272,13 +337,13 @@ class DatabaseConnector:
         expected_sql_hash: Optional[str] = None,
         approved_by: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Executes or rejects a pending action with fail-closed approval, TTL, SQL hash, and row-count checks."""
+        """Executes or rejects a pending action with fail-closed approval, TTL, mandatory SQL hash, and exact row-count checks."""
         import time
 
-        if action_id not in self.pending_actions:
+        action_data = self._pop_pending_action(action_id)
+        if action_data is None:
             return {"success": False, "message": "Action token not found or already executed."}
 
-        action_data = self.pending_actions.pop(action_id)
         if not approved:
             return {
                 "success": True,
@@ -290,7 +355,9 @@ class DatabaseConnector:
         if expires_at is not None and time.time() > float(expires_at):
             return {"success": False, "status": "EXPIRED", "message": f"Action {action_id} approval expired."}
 
-        if expected_sql_hash and action_data.get("sql_hash") != expected_sql_hash:
+        if not expected_sql_hash:
+            return {"success": False, "status": "HASH_REQUIRED", "message": "Mandatory expected_sql_hash is required."}
+        if action_data.get("sql_hash") != expected_sql_hash:
             return {"success": False, "status": "HASH_MISMATCH", "message": "SQL hash verification failed."}
 
         sql = action_data["sql"]
@@ -301,13 +368,13 @@ class DatabaseConnector:
             cur = conn.cursor()
             cur.execute(sql)
             affected = cur.rowcount
-            if expected_rows is not None and affected > int(expected_rows):
+            if expected_rows is not None and affected != int(expected_rows):
                 conn.rollback()
                 conn.close()
                 return {
                     "success": False,
                     "status": "ROW_COUNT_MISMATCH",
-                    "message": f"Aborted: affected rows ({affected}) exceeded expected ({expected_rows}).",
+                    "message": f"Aborted: affected rows ({affected}) != expected ({expected_rows}).",
                 }
             conn.commit()
             conn.close()
@@ -316,7 +383,7 @@ class DatabaseConnector:
                 "success": True,
                 "status": "COMMITTED",
                 "affected_rows": affected,
-                "approved_by": approved_by or "system_operator",
+                "approved_by": approved_by or "authenticated_operator",
                 "table": proposal.get("table"),
                 "description": proposal.get("description"),
                 "message": f"Successfully committed database update ({affected} rows modified)."

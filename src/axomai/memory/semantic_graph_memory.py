@@ -468,19 +468,25 @@ class SemanticGraphMemory:
             pass
 
     def _embed_text_neural(self, text: str) -> Optional[List[float]]:
-        """Attempts cached neural embedding via Gemini or OpenAI when API keys are set; returns None on offline/error."""
+        """Attempts model-aware cached neural embedding via Gemini or OpenAI; returns None on offline/error."""
         import hashlib
         import os
 
         clean = (text or "").strip()
         if not clean:
             return None
-        text_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
-        cached = self._get_cached_embedding(text_hash)
+
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        active_model = "text-embedding-004" if gemini_key else ("text-embedding-3-small" if openai_key else "none")
+        if active_model == "none":
+            return None
+
+        cache_key = hashlib.sha256(f"{active_model}:{clean}".encode("utf-8")).hexdigest()
+        cached = self._get_cached_embedding(cache_key)
         if cached is not None:
             return cached
 
-        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
         if gemini_key:
             try:
                 from google import genai
@@ -489,11 +495,10 @@ class SemanticGraphMemory:
                 vals = resp.embeddings[0].values if getattr(resp, "embeddings", None) else None
                 if vals:
                     vec = list(vals)
-                    self._save_cached_embedding(text_hash, "text-embedding-004", vec)
+                    self._save_cached_embedding(cache_key, "text-embedding-004", vec)
                     return vec
             except Exception:
                 pass
-        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
         if openai_key:
             try:
                 from openai import OpenAI
@@ -501,7 +506,7 @@ class SemanticGraphMemory:
                 resp = client.embeddings.create(model="text-embedding-3-small", input=clean)
                 if resp.data:
                     vec = list(resp.data[0].embedding)
-                    self._save_cached_embedding(text_hash, "text-embedding-3-small", vec)
+                    self._save_cached_embedding(cache_key, "text-embedding-3-small", vec)
                     return vec
             except Exception:
                 pass
@@ -557,8 +562,7 @@ class SemanticGraphMemory:
 
         q_lower = (keyword or "").lower().strip()
         q_tokens = [t for t in q_lower.split() if len(t) >= 2]
-        use_neural = len(rows) <= 40
-        q_neural = self._embed_text_neural(q_lower) if use_neural else None
+        q_neural = self._embed_text_neural(q_lower)
         q_vec = q_neural if q_neural is not None else self._embed_text(q_lower)
 
         scored: List[tuple] = []

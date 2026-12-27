@@ -64,9 +64,9 @@ class TestAxomAIPhases13And14(unittest.TestCase):
             user_id="user_42",
             task_id="task_99",
         )
-        self.assertFalse(guard.verify_capability(tok, Capability.READ, "documents/assam/../../.env", caller_user_id="user_42", caller_task_id="task_99"))
-        self.assertFalse(guard.verify_capability(tok, Capability.READ, "documents/assam/tea.pdf", caller_user_id="other_user", caller_task_id="task_99"))
-        self.assertTrue(guard.verify_capability(tok, Capability.READ, "documents/assam/tea.pdf", caller_user_id="user_42", caller_task_id="task_99"))
+        self.assertFalse(guard.verify_capability(tok, Capability.READ, "documents/assam/../../.env", caller_agent_id="z1_alpha", caller_user_id="user_42", caller_task_id="task_99"))
+        self.assertFalse(guard.verify_capability(tok, Capability.READ, "documents/assam/tea.pdf", caller_agent_id="z1_alpha", caller_user_id="other_user", caller_task_id="task_99"))
+        self.assertTrue(guard.verify_capability(tok, Capability.READ, "documents/assam/tea.pdf", caller_agent_id="z1_alpha", caller_user_id="user_42", caller_task_id="task_99"))
 
     def test_cleanup_all_requires_confirm_token(self) -> None:
         with patch.dict(os.environ, {"AXOMAI_API_KEY": ""}, clear=False):
@@ -83,9 +83,10 @@ class TestAxomAIPhases13And14(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             mem = SemanticGraphMemory(db_path=Path(tmp) / "sem_cache.db")
             import hashlib
-            h = hashlib.sha256(b"assam tea").hexdigest()
-            mem._save_cached_embedding(h, "test-model", [0.1, 0.2, 0.3])
-            self.assertEqual(mem._embed_text_neural("assam tea"), [0.1, 0.2, 0.3])
+            h = hashlib.sha256(b"text-embedding-004:assam tea").hexdigest()
+            mem._save_cached_embedding(h, "text-embedding-004", [0.1, 0.2, 0.3])
+            with patch.dict(os.environ, {"GEMINI_API_KEY": "dummy-key"}, clear=False):
+                self.assertEqual(mem._embed_text_neural("assam tea"), [0.1, 0.2, 0.3])
 
 
 if __name__ == "__main__":

@@ -53,7 +53,7 @@ class CapabilityToken:
         import posixpath
 
         if not self.allowed_resources:
-            return True
+            return self.agent_id in ("master_orchestrator", "system_janitor")
         if not resource_target:
             return False
         raw = resource_target.replace("\\", "/").strip()
@@ -145,6 +145,10 @@ class CapabilityGuard:
             self._log_audit(token_id, token.agent_id, required_cap, resource_target, granted=False, reason="TOKEN_EXPIRED")
             return False
 
+        if token.agent_id not in ("master_orchestrator", "system_janitor") and not caller_agent_id:
+            self._log_audit(token_id, token.agent_id, required_cap, resource_target, granted=False, reason="CALLER_AGENT_ID_REQUIRED")
+            return False
+
         if (
             (caller_agent_id and token.agent_id != caller_agent_id)
             or (token.user_id and caller_user_id != token.user_id)
@@ -166,12 +170,22 @@ class CapabilityGuard:
         self,
         token_id: Optional[str],
         required_cap: Capability,
-        resource_target: Optional[str] = None
+        resource_target: Optional[str] = None,
+        caller_agent_id: Optional[str] = None,
+        caller_user_id: Optional[str] = None,
+        caller_task_id: Optional[str] = None,
     ) -> None:
         """
         Enforces capability check; raises PermissionError on violation.
         """
-        if not self.verify_capability(token_id, required_cap, resource_target):
+        if not self.verify_capability(
+            token_id,
+            required_cap,
+            resource_target,
+            caller_agent_id=caller_agent_id,
+            caller_user_id=caller_user_id,
+            caller_task_id=caller_task_id,
+        ):
             raise PermissionError(
                 f"Security Perimeter Violation: Operation requires capability '{required_cap.value}' "
                 f"for resource '{resource_target or 'system'}', but token was unauthorized or missing."

@@ -52,7 +52,7 @@ class ComputerOperator:
         "node": {"--version"},
         "npm": {"--version"},
     }
-    ALLOWED_PY_MODULES = {"compileall", "py_compile", "unittest"}
+    ALLOWED_PY_MODULES = {"compileall", "py_compile"}
 
     def run_workspace_command(self, command: str, timeout_seconds: int = 25) -> Dict[str, Any]:
         """

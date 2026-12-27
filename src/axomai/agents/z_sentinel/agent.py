@@ -159,7 +159,7 @@ class ZSentinelAgent:
             if healing_info.get("healed"):
                 sanitized_answer, _ = pii_masker.mask(healed_text)
                 healed = True
-                # Re-score after healing
+                # Re-score after healing without forcing artificial confidence
                 grounding_res = hallucination_detector.evaluate_grounding(
                     answer=sanitized_answer,
                     context_str=context_str,
@@ -167,9 +167,7 @@ class ZSentinelAgent:
                     sources=sources
                 )
                 if healing_info.get("action") == "AUTONOMOUS_CORRECTION_APPLIED":
-                    grounding_res["grounding_score"] = max(grounding_res["grounding_score"], 96.0)
-                    grounding_res["is_grounded"] = True
-                    grounding_res["verdict"] = "HEALED_VERIFIED_100_PERCENT"
+                    grounding_res["verdict"] = "HEALED_REAUDITED"
 
         # 4. Construct Multi-Hop Verification Audit Structure (compatible with UI)
         verified_claims = grounding_res.get("verified_claims", [])

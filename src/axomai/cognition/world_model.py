@@ -76,9 +76,12 @@ class WorldModel:
                     for row in conn.execute("SELECT entity_id, data_json FROM world_entities").fetchall():
                         self.entities[row["entity_id"]] = json.loads(row["data_json"])
                     rows = conn.execute(
-                        "SELECT metric_name, ts, value, source_ref, uncertainty FROM world_metrics ORDER BY ts DESC LIMIT 2000"
+                        "SELECT metric_name, ts, value, source_ref, uncertainty FROM ("
+                        "SELECT metric_name, ts, value, source_ref, uncertainty, "
+                        "ROW_NUMBER() OVER (PARTITION BY metric_name ORDER BY ts DESC) AS rn "
+                        "FROM world_metrics) WHERE rn <= 500 ORDER BY ts ASC"
                     ).fetchall()
-                    for row in reversed(rows):
+                    for row in rows:
                         m = row["metric_name"]
                         self.metric_trajectories.setdefault(m, []).append({
                             "timestamp": row["ts"],
@@ -209,7 +212,10 @@ class WorldModel:
         uncertainty: float = 0.05,
         timestamp: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Records a persistent timestamped metric with per-metric retention (max 500 rows)."""
+        """Records a persistent timestamped metric with finite validation and per-metric retention (max 500 rows)."""
+        val = float(value)
+        if not math.isfinite(val):
+            return {"metric": metric_name, "persisted": False, "error": "Non-finite metric value rejected"}
         now = float(timestamp) if timestamp is not None else time.time()
         sample = {
             "timestamp": now,
@@ -244,6 +250,8 @@ class WorldModel:
         Projects temporal trendline using OLS linear regression over all historical samples
         and computes residual uncertainty.
         """
+        if not math.isfinite(horizon_hours) or horizon_hours <= 0:
+            return {"metric": metric_name, "forecast_available": False, "error": "horizon_hours must be finite and > 0"}
         samples = self.metric_trajectories.get(metric_name, [])
         if len(samples) < 2:
             return {
@@ -281,6 +289,7 @@ class WorldModel:
             "projected_horizon_hours": horizon_hours,
             "projected_value": projected,
             "uncertainty": round(rmse, 4),
+            "prediction_interval_95": [round(projected - 1.96 * rmse, 2), round(projected + 1.96 * rmse, 2)],
             "trend": trend,
         }
 

@@ -152,6 +152,8 @@ class MissionPlanRequest(BaseModel):
 class ActionExecutionRequest(BaseModel):
     action_id: str
     approved: bool = False
+    expected_sql_hash: Optional[str] = None
+    approved_by: Optional[str] = None
 
 @router.get("/status")
 def get_system_status(db: Session = Depends(get_db)):
@@ -648,7 +650,12 @@ def execute_natural_language_action(
     Safe Natural Language Action Approval Gate.
     Executes or cancels an update proposal that was held pending user consent.
     """
-    res = db_connector.execute_approved_action(req.action_id, approved=req.approved)
+    res = db_connector.execute_approved_action(
+        req.action_id,
+        approved=req.approved,
+        expected_sql_hash=req.expected_sql_hash,
+        approved_by=req.approved_by,
+    )
     return res
 
 @router.post("/mission/plan", dependencies=[Depends(_require_api_key)])

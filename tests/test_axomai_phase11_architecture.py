@@ -40,8 +40,8 @@ class TestAxomAIPhase11Architecture(unittest.TestCase):
             capabilities=[Capability.READ, Capability.WRITE],
             allowed_resources=["documents/assam"],
         )
-        self.assertTrue(guard.verify_capability(tok, Capability.READ, resource_target="documents/assam/tea.pdf"))
-        self.assertFalse(guard.verify_capability(tok, Capability.READ, resource_target="vault/secrets.enc"))
+        self.assertTrue(guard.verify_capability(tok, Capability.READ, resource_target="documents/assam/tea.pdf", caller_agent_id="z1_alpha"))
+        self.assertFalse(guard.verify_capability(tok, Capability.READ, resource_target="vault/secrets.enc", caller_agent_id="z1_alpha"))
 
     def test_llm_stream_failover_from_openai_to_gemini(self) -> None:
         brain = LLMBrain(model_name="gpt-4o")

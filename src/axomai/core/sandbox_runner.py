@@ -1,8 +1,9 @@
-"""Isolated subprocess Python sandbox for untrusted / synthesized code execution."""
+"""Isolated Docker / subprocess Python sandbox for untrusted / synthesized code execution."""
 
 import ast
 import json
 import os
+import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List
@@ -77,6 +78,29 @@ print(json.dumps({'success': True, 'outputs': outputs, 'latencies_ms': latencies
 """
 
 
+def _build_docker_command(image: str) -> List[str]:
+    """Builds a rootless, network-disabled, read-only Docker command for sandboxed Python execution."""
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--memory=256m",
+        "--cpus=0.5",
+        "--pids-limit=32",
+        "--user=65534:65534",
+        image,
+        "python",
+        "-I",
+        "-c",
+        _SUBPROCESS_HARNESS,
+    ]
+
+
 def run_sandboxed_python(
     code: str,
     func_name: str,
@@ -84,8 +108,9 @@ def run_sandboxed_python(
     timeout_seconds: float = 5.0,
 ) -> Dict[str, Any]:
     """
-    Validates AST and executes Python function in an isolated `-I` subprocess
-    with stripped environment variables and strict wall-clock timeout.
+    Validates AST and executes Python function inside a hardened Docker container
+    (when AXOMAI_SANDBOX_MODE=docker or auto with docker present), or falls back
+    to an isolated `-I` subprocess with POSIX resource limits.
     """
     try:
         validate_python_ast(code)
@@ -95,6 +120,15 @@ def run_sandboxed_python(
     req_json = json.dumps({"code": code, "func_name": func_name, "inputs": inputs})
     if len(req_json.encode("utf-8")) > 131072:
         return {"success": False, "error": "Sandbox input payload exceeds 128 KB limit", "outputs": [], "latencies_ms": []}
+
+    mode = os.getenv("AXOMAI_SANDBOX_MODE", "auto").strip().lower()
+    docker_bin = shutil.which("docker")
+    docker_image = os.getenv("AXOMAI_SANDBOX_IMAGE", "python:3.11-slim").strip() or "python:3.11-slim"
+    use_docker = (mode == "docker") or (mode == "auto" and bool(docker_bin))
+
+    if mode == "docker" and not docker_bin:
+        return {"success": False, "error": "Docker binary not found while AXOMAI_SANDBOX_MODE=docker", "outputs": [], "latencies_ms": []}
+
     minimal_env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
 
     def _apply_posix_limits() -> None:
@@ -107,25 +141,39 @@ def run_sandboxed_python(
             sys.stderr.write(f"[sandbox_runner] Warning: failed to apply POSIX rlimits: {exc}\n")
 
     try:
-        run_kwargs: Dict[str, Any] = {
-            "input": req_json,
-            "capture_output": True,
-            "text": True,
-            "timeout": timeout_seconds,
-            "env": minimal_env,
-        }
-        if os.name == "posix":
-            run_kwargs["preexec_fn"] = _apply_posix_limits
-        proc = subprocess.run(
-            [sys.executable, "-I", "-c", _SUBPROCESS_HARNESS],
-            **run_kwargs,
-        )
+        if use_docker:
+            cmd = _build_docker_command(docker_image)
+            run_kwargs: Dict[str, Any] = {
+                "input": req_json,
+                "capture_output": True,
+                "text": True,
+                "timeout": timeout_seconds,
+                "env": minimal_env,
+            }
+            backend = "docker"
+        else:
+            cmd = [sys.executable, "-I", "-c", _SUBPROCESS_HARNESS]
+            run_kwargs = {
+                "input": req_json,
+                "capture_output": True,
+                "text": True,
+                "timeout": timeout_seconds,
+                "env": minimal_env,
+            }
+            if os.name == "posix":
+                run_kwargs["preexec_fn"] = _apply_posix_limits
+            backend = "subprocess"
+
+        proc = subprocess.run(cmd, **run_kwargs)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or f"Exit code {proc.returncode}").strip()
-            return {"success": False, "error": err[:300], "outputs": [], "latencies_ms": []}
+            return {"success": False, "error": err[:300], "outputs": [], "latencies_ms": [], "sandbox_backend": backend}
         if len(proc.stdout.encode("utf-8")) > 65536:
-            return {"success": False, "error": "Sandbox output exceeds 64 KB limit", "outputs": [], "latencies_ms": []}
-        return json.loads(proc.stdout.strip())
+            return {"success": False, "error": "Sandbox output exceeds 64 KB limit", "outputs": [], "latencies_ms": [], "sandbox_backend": backend}
+        parsed = json.loads(proc.stdout.strip())
+        if isinstance(parsed, dict):
+            parsed["sandbox_backend"] = backend
+        return parsed
     except subprocess.TimeoutExpired:
         return {"success": False, "error": f"Sandbox execution timed out after {timeout_seconds}s", "outputs": [], "latencies_ms": []}
     except Exception as exc:

@@ -61,6 +61,30 @@ class TrajectoryCollector:
                 logger.warning("Failed to persist training trajectory: %s", exc)
         return record
 
+    def read_trajectories(self, verified_only: bool = False) -> List[Dict[str, Any]]:
+        """Reads recorded trajectory rows from JSONL, skipping blank or malformed lines."""
+        rows: List[Dict[str, Any]] = []
+        if not self.storage_path.exists():
+            return rows
+        with self._lock:
+            try:
+                with open(self.storage_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if not line.strip():
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(row, dict):
+                            continue
+                        if verified_only and not row.get("verified"):
+                            continue
+                        rows.append(row)
+            except Exception as exc:
+                logger.warning("Failed reading trajectories: %s", exc)
+        return rows
+
     def get_stats(self) -> Dict[str, Any]:
         """Returns counts of collected SFT, DPO, and verified trajectories."""
         total = 0

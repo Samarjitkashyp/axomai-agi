@@ -30,7 +30,8 @@ class TaskScheduler:
 
     def set_executor(self, executor_fn: Optional[Callable[[Dict[str, Any]], str]]) -> None:
         """Registers a callback that executes a job's action via MasterOrchestrator."""
-        self._executor = executor_fn
+        with self._lock:
+            self._executor = executor_fn
 
     def _init_default_jobs(self):
         default_jobs = [
@@ -71,13 +72,14 @@ class TaskScheduler:
         self._save_jobs(default_jobs)
 
     def _load_jobs(self) -> List[Dict[str, Any]]:
-        try:
-            if self.jobs_file.exists():
-                with open(self.jobs_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
-        except Exception as exc:
-            logger.warning("Failed to load Chronos jobs from %s: %s", self.jobs_file, exc)
-        return []
+        with self._lock:
+            try:
+                if self.jobs_file.exists():
+                    with open(self.jobs_file, "r", encoding="utf-8") as f:
+                        return json.load(f)
+            except Exception as exc:
+                logger.warning("Failed to load Chronos jobs from %s: %s", self.jobs_file, exc)
+            return []
 
     def _save_jobs(self, jobs: List[Dict[str, Any]]) -> None:
         try:
@@ -91,7 +93,8 @@ class TaskScheduler:
             raise
 
     def list_jobs(self) -> List[Dict[str, Any]]:
-        return self._load_jobs()
+        with self._lock:
+            return self._load_jobs()
 
     def add_job(
         self,
@@ -103,21 +106,22 @@ class TaskScheduler:
     ) -> Dict[str, Any]:
         now = datetime.now(timezone.utc)
         next_run_dt = self._compute_next_run(cron_expression, now)
-        jobs = self._load_jobs()
-        new_job = {
-            "job_id": f"job_{uuid.uuid4().hex[:8]}",
-            "title": title,
-            "cron_expression": cron_expression,
-            "schedule_human": schedule_human,
-            "target_agent": target_agent,
-            "action": action,
-            "status": "ACTIVE",
-            "last_run": "Never",
-            "next_run": next_run_dt.isoformat(),
-        }
-        jobs.append(new_job)
-        self._save_jobs(jobs)
-        return new_job
+        with self._lock:
+            jobs = self._load_jobs()
+            new_job = {
+                "job_id": f"job_{uuid.uuid4().hex[:8]}",
+                "title": title,
+                "cron_expression": cron_expression,
+                "schedule_human": schedule_human,
+                "target_agent": target_agent,
+                "action": action,
+                "status": "ACTIVE",
+                "last_run": "Never",
+                "next_run": next_run_dt.isoformat(),
+            }
+            jobs.append(new_job)
+            self._save_jobs(jobs)
+            return new_job
 
     @staticmethod
     def _parse_cron_field(field: str, min_val: int, max_val: int, wrap_seven_to_zero: bool = False) -> set[int]:
@@ -204,9 +208,11 @@ class TaskScheduler:
 
     def _execute_job_action(self, job: Dict[str, Any]) -> Dict[str, Any]:
         """Runs registered orchestrator executor if present and annotates job metadata."""
-        if self._executor is not None:
+        with self._lock:
+            executor = self._executor
+        if executor is not None:
             try:
-                output = self._executor(job) or ""
+                output = executor(job) or ""
                 job["last_result_preview"] = str(output)[:240]
                 job["execution_mode"] = "ORCHESTRATOR_LIVE"
             except Exception as exc:

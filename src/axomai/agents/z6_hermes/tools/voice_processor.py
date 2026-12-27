@@ -4,17 +4,18 @@ Formats clean voice scripts and SSML cues for browser SpeechSynthesis
 and multilingual voice playback across Assamese, Bengali, Hindi, and English.
 """
 
-import re
-from typing import Dict, Any
-
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
+import logging
 import re
 from pathlib import Path
 from typing import Dict, Any, Optional
 
 from axomai.config import settings
+
+logger = logging.getLogger(__name__)
 
 AUDIO_OUTPUT_DIR = settings.STORAGE_DIR / "audio"
 AUDIO_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -49,14 +50,21 @@ class VoiceProcessor:
                 await communicate.save(str(out_path))
 
             try:
-                asyncio.run(_save())
+                asyncio.get_running_loop()
+                loop_running = True
             except RuntimeError:
-                return None
+                loop_running = False
+
+            if loop_running:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(asyncio.run, _save()).result()
+            else:
+                asyncio.run(_save())
 
             if out_path.exists() and out_path.stat().st_size > 0:
                 return filename
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Audio synthesis failed for language %s: %s", speech_lang, exc)
         return None
 
     def prepare_speech_script(

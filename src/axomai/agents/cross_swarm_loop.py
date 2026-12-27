@@ -156,37 +156,83 @@ class CrossSwarmLoopEngine:
             "fx_pair": fx_pair,
             "spot_fx": spot_fx,
             "region": resolved_region,
+            "sources": {
+                "origin": "parsed_from_trigger" if route_parsed else "baseline_default",
+                "destination": "parsed_from_trigger" if route_parsed else "baseline_default",
+                "port_name": "parsed_from_trigger" if (port_kv or matched_known or port_of or named_port) else "baseline_default",
+                "currency": "parsed_from_trigger" if (pair_match or currency != "USD" or re.search(r"\bUSD\b", text.upper())) else "baseline_default",
+                "fx_pair": "parsed_from_trigger" if (pair_match or currency != "USD" or re.search(r"\bUSD\b", text.upper())) else "baseline_default",
+                "spot_fx": "parsed_from_trigger" if (spot_match and float(spot_match.group(1)) > 0) else "baseline_default",
+                "region": "parsed_from_trigger" if (region_kv or route_parsed) else ("caller_argument" if region != "Primary Commercial Freight Corridor" else "baseline_default"),
+            },
         }
 
     def execute_swarm_loop(
         self,
         event_trigger: str = "severe_weather_supply_chain_disruption",
-        region: str = "Primary Commercial Freight Corridor"
+        region: str = "Primary Commercial Freight Corridor",
+        context_overrides: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Executes an end-to-end multi-agent crisis detection, adaptation, and mitigation loop.
+        Accepts optional context_overrides and tags any remaining baseline defaults honestly.
         """
+        overrides = dict(context_overrides or {})
         params = self._parse_trigger_params(event_trigger=event_trigger, region=region)
-        origin: str = params["origin"]
-        destination: str = params["destination"]
-        port_name: str = params["port_name"]
-        currency: str = params["currency"]
-        fx_pair: str = params["fx_pair"]
-        spot_fx: float = params["spot_fx"]
-        resolved_region: str = params["region"]
+        sources: Dict[str, str] = dict(params.pop("sources"))
+
+        def _resolve(key: str, default_val: Any, parsed_val: Any = None) -> Any:
+            if key in overrides and overrides[key] is not None:
+                sources[key] = "context_override"
+                return overrides[key]
+            if parsed_val is not None:
+                return parsed_val
+            sources[key] = "baseline_default"
+            return default_val
+
+        origin: str = str(_resolve("origin", params["origin"], params["origin"]))
+        destination: str = str(_resolve("destination", params["destination"], params["destination"]))
+        port_name: str = str(_resolve("port_name", params["port_name"], params["port_name"]))
+        currency: str = str(_resolve("currency", params["currency"], params["currency"]))
+        fx_pair: str = str(_resolve("fx_pair", params["fx_pair"], params["fx_pair"]))
+        spot_fx: float = float(_resolve("spot_fx", params["spot_fx"], params["spot_fx"]))
+        resolved_region: str = str(_resolve("region", params["region"], params["region"]))
+
+        cloud_cover_pct: float = float(_resolve("cloud_cover_pct", 100.0))
+        baseline_water_area_sqkm: float = float(_resolve("baseline_water_area_sqkm", 120.0))
+        cargo_tons: float = float(_resolve("cargo_tons", 5.0))
+        district: str = str(_resolve("district", "Central Distribution Hub"))
+        monthly_sales_units: int = int(_resolve("monthly_sales_units", 15000))
+        monsoon_mode: bool = bool(_resolve("monsoon_mode", True))
+        fx_notional: float = float(_resolve("fx_notional", 100000.0))
+        fx_tenor_months: int = int(_resolve("fx_tenor_months", 6))
+        free_days_allowed: int = int(_resolve("free_days_allowed", 14))
+        expected_clearance_days: int = int(_resolve("expected_clearance_days", 11))
+        containers_count: int = int(_resolve("containers_count", 2))
+        cyber_environment: str = str(_resolve("cyber_environment", "emergency_logistics_api"))
+        extra_freight_cost_usd: float = float(_resolve("extra_freight_cost_usd", 2200.0))
+        mandi_units_affected: float = float(_resolve("mandi_units_affected", 120.0))
+        demurrage_saved_usd: float = float(_resolve("demurrage_saved_usd", 1680.0))
+        base_fcf_millions: float = float(_resolve("base_fcf_millions", 25.0))
+        mean_growth_rate: float = float(_resolve("mean_growth_rate", 0.12))
+        mc_iterations: int = int(_resolve("mc_iterations", 5000))
+
+        baseline_defaults_used = sorted(k for k, v in sources.items() if v == "baseline_default")
 
         # Step 1: Z16 Omni Satellite SAR Radar Inundation Detection
         sar_event = sar_radar_analytics.analyze_sar_flood_inundation(
-            region_name=resolved_region, cloud_cover_pct=100.0, baseline_water_area_sqkm=120.0
+            region_name=resolved_region,
+            cloud_cover_pct=cloud_cover_pct,
+            baseline_water_area_sqkm=baseline_water_area_sqkm,
         )
         water_expansion_pct = sar_event["inundation_expansion_pct"]
 
         # Step 2: Z10 Matrix Logistics Route Divert & Inventory Buffer
         route_decision = route_optimizer.optimize_route(
-            origin=origin, destination=destination, cargo_tons=5.0
+            origin=origin, destination=destination, cargo_tons=cargo_tons
         )
         warehouse_plan = warehouse_allocator.calculate_branch_inventory_allocation(
-            district="Central Distribution Hub", monthly_sales_units=15000, monsoon_mode=True
+            district=district, monthly_sales_units=monthly_sales_units, monsoon_mode=monsoon_mode
         )
 
         # Step 3: Z13 Quantum Mandi Shortage & Price Elasticity Dynamic Markup
@@ -200,31 +246,29 @@ class CrossSwarmLoopEngine:
 
         # Step 4: Z14 Horizon Global FX Hedge Rollover & Demurrage Mitigation
         collar_hedge = fx_options_engine.calculate_zero_cost_collar(
-            spot=spot_fx, notional=100000.0, tenor_months=6, pair=fx_pair
+            spot=spot_fx, notional=fx_notional, tenor_months=fx_tenor_months, pair=fx_pair
         )
         demurrage_plan = freight_demurrage_engine.predict_port_demurrage_risk(
             port_name=port_name,
-            free_days_allowed=14,  # Extended free days negotiated
-            expected_clearance_days=11,
-            containers_count=2
+            free_days_allowed=free_days_allowed,
+            expected_clearance_days=expected_clearance_days,
+            containers_count=containers_count,
         )
 
         # Step 5: Z15 Sovereign Crisis Cyber Perimeter Hardening
-        canary_alert = deception_grid.generate_canary_deployment(environment="emergency_logistics_api")
+        canary_alert = deception_grid.generate_canary_deployment(environment=cyber_environment)
 
         # Step 6: Z17 Apex-Global Corporate Valuation & EBITDA Shock Absorption
         # Quantify the net economic impact in USD (converting INR pricing gain via spot FX):
-        extra_freight_cost_usd = 2200.0
-        mandi_revenue_gain_inr = (elasticity_calc["optimal_retail_price_inr"] - mandi_lot["wholesale_price_inr"]) * 120.0
+        mandi_revenue_gain_inr = (elasticity_calc["optimal_retail_price_inr"] - mandi_lot["wholesale_price_inr"]) * mandi_units_affected
         mandi_revenue_gain_usd = round(mandi_revenue_gain_inr / spot_fx, 2)
-        demurrage_saved_usd = 1680.0
         net_ebitda_impact_usd = round(mandi_revenue_gain_usd + demurrage_saved_usd - extra_freight_cost_usd, 2)
 
         # Re-run Monte Carlo DCF
         mc_shock = monte_carlo_simulator.run_dcf_simulation(
-            base_fcf=25.0 + (net_ebitda_impact_usd / 1000000.0),
-            mean_growth_rate=0.12,
-            iterations=5000
+            base_fcf=base_fcf_millions + (net_ebitda_impact_usd / 1000000.0),
+            mean_growth_rate=mean_growth_rate,
+            iterations=mc_iterations,
         )
 
         net_sign = "+" if net_ebitda_impact_usd >= 0 else "-"
@@ -234,6 +278,9 @@ class CrossSwarmLoopEngine:
             "swarm_status": "MISSION_AUTONOMOUSLY_RESOLVED",
             "event_trigger": event_trigger,
             "region": resolved_region,
+            "assumption_mode": "MIXED_BASELINE_DEFAULTS" if baseline_defaults_used else "EXPLICIT_CONTEXT",
+            "baseline_defaults_used": baseline_defaults_used,
+            "assumption_provenance": sources,
             "parsed_parameters": {
                 "origin": origin,
                 "destination": destination,
@@ -286,7 +333,8 @@ class CrossSwarmLoopEngine:
     def swarm_loop_stream(
         self,
         query: str,
-        session_id: Optional[str] = "swarm_loop_session"
+        session_id: Optional[str] = "swarm_loop_session",
+        context_overrides: Optional[Dict[str, Any]] = None,
     ) -> Generator[Dict[str, Any], None, None]:
         """Streams the cascading multi-agent autonomous loop in real-time."""
         yield {
@@ -295,7 +343,10 @@ class CrossSwarmLoopEngine:
             "message": "⚡ Activating Autonomous Cross-Swarm Closed Loop: Connecting Z16 -> Z10 -> Z13 -> Z14 -> Z15 -> Z17..."
         }
 
-        outcome = self.execute_swarm_loop(event_trigger=query)
+        outcome = self.execute_swarm_loop(
+            event_trigger=query,
+            context_overrides=context_overrides,
+        )
 
         yield {
             "type": "meta",

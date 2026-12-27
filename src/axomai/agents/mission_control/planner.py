@@ -5,10 +5,13 @@ multi-agent execution graph across specialized AxomAI agents.
 """
 
 import json
+import logging
 import uuid
 from typing import Dict, Any, List, Optional
 from pydantic import BaseModel
 from axomai.core.llm import llm_brain
+
+logger = logging.getLogger(__name__)
 
 class MissionMilestone(BaseModel):
     step_id: int
@@ -173,7 +176,7 @@ class MissionPlanner:
                         milestones=milestones
                     )
             except Exception as e:
-                pass
+                logger.warning("LLM mission decomposition failed, falling back to deterministic planner: %s", e)
 
         # Robust Fallback Deterministic Decomposition based on keywords
         milestones = []

@@ -8,10 +8,13 @@ Conducts multi-dimensional verification on milestone outputs:
 """
 
 import ast
+import logging
 import re
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, field
 from axomai.agents.z_sentinel import z_sentinel_agent
+
+logger = logging.getLogger(__name__)
 
 @dataclass
 class VerificationResult:
@@ -259,8 +262,8 @@ class MissionVerifier:
                         if f["epistemic_status"] in ["ACTIVE", "CORROBORATED", "VERIFIED"] and obj not in text.lower():
                             # Potential epistemic divergence
                             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Epistemic grounding check failed: %s", exc)
         return True, ""
 
 mission_verifier = MissionVerifier()

@@ -1,0 +1,47 @@
+# Python / Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+.Python
+build/
+dist/
+wheels/
+
+# Virtual Environments
+.venv/
+venv/
+env/
+
+# Git & VCS
+.git/
+.gitignore
+.gitattributes
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
+# Runtime Storage, Logs & Databases
+storage/
+uploads/
+cache/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Tests & Development Tooling
+tests/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+*.swp
+node_modules/

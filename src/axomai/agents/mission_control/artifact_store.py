@@ -7,12 +7,15 @@ context-budgeted multi-milestone mission payloads for downstream agents.
 
 import sqlite3
 import json
+import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 from pathlib import Path
 from pydantic import BaseModel, Field
 
 from axomai.config import settings
+
+logger = logging.getLogger(__name__)
 
 class MissionArtifact(BaseModel):
     artifact_id: str
@@ -85,8 +88,8 @@ class MissionArtifactStore:
                     if art.mission_id not in self._artifacts_cache:
                         self._artifacts_cache[art.mission_id] = []
                     self._artifacts_cache[art.mission_id].append(art)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load mission artifacts from %s: %s", self.db_path, exc)
 
     def store_artifact(
         self,
@@ -153,8 +156,8 @@ class MissionArtifactStore:
                     art.created_at
                 ))
                 conn.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to persist mission artifact %s: %s", art.artifact_id, exc)
 
         return art
 
@@ -199,8 +202,8 @@ class MissionArtifactStore:
                         verification_criteria=json.loads(row["verification_criteria_json"]) if row["verification_criteria_json"] else [],
                         created_at=row["created_at"]
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to fetch mission artifact %s from DB: %s", artifact_id, exc)
         return None
 
     def get_chained_context(self, mission_id: str, current_step_id: int, max_prior_words: int = 1200) -> str:
@@ -252,7 +255,8 @@ class MissionArtifactStore:
                 row = cursor.fetchone()
                 total_arts = row[0]
                 total_missions = row[1]
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to query mission artifact stats from DB: %s", exc)
             total_arts = sum(len(v) for v in self._artifacts_cache.values())
             total_missions = len(self._artifacts_cache)
 

@@ -1,3 +1,4 @@
+import logging
 import pymupdf as fitz # PyMuPDF
 import pdfplumber
 from pathlib import Path
@@ -10,6 +11,8 @@ from axomai.core.udm import (
     ExtractedImage,
     DocumentSection
 )
+
+logger = logging.getLogger(__name__)
 
 class PDFReaderTool(BaseFileTool):
     name = "pdf_reader"
@@ -37,7 +40,8 @@ class PDFReaderTool(BaseFileTool):
         if extract_tables:
             try:
                 plumber_doc = pdfplumber.open(file_info.file_path)
-            except Exception:
+            except Exception as exc:
+                logger.warning("Failed to open PDF with pdfplumber (%s): %s", file_info.file_path, exc)
                 plumber_doc = None
 
         try:
@@ -76,8 +80,8 @@ class PDFReaderTool(BaseFileTool):
                             )
                             page_tables.append(table_obj)
                             all_tables.append(table_obj)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Table extraction failed on page %d of %s: %s", page_num, file_info.file_path, exc)
 
                 # Extract Images info via PyMuPDF
                 page_images: List[ExtractedImage] = []

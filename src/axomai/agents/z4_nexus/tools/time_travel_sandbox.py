@@ -4,10 +4,13 @@ Creates microsecond shadow snapshots of files and workspace state before executi
 enabling instant deterministic time-travel rollback if errors or regressions occur.
 """
 
-import time
 import hashlib
+import logging
+import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+
+logger = logging.getLogger(__name__)
 
 class TimeTravelSandbox:
     """Deterministic snapshot and rollback engine for safe autonomous mutations."""
@@ -28,8 +31,8 @@ class TimeTravelSandbox:
                     content = p.read_text(encoding="utf-8", errors="ignore")
                     file_data[str(p.resolve())] = content
                     hasher.update(content.encode("utf-8"))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed to snapshot file %s for checkpoint %s: %s", fp, snapshot_id, exc)
 
         checkpoint = {
             "snapshot_id": snapshot_id,
@@ -58,8 +61,8 @@ class TimeTravelSandbox:
             try:
                 Path(full_path).write_text(orig_content, encoding="utf-8")
                 restored += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to rollback file %s for snapshot %s: %s", full_path, snapshot_id, exc)
 
         return {
             "status": "ROLLBACK_SUCCESSFUL",

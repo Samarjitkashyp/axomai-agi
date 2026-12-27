@@ -48,8 +48,11 @@ class VisionEngine:
             
             guessed_mime, _ = mimetypes.guess_type(str(path))
             mime = guessed_mime or "image/png"
-            with open(path, "rb") as f:
-                raw_bytes = f.read()
+            try:
+                with open(path, "rb") as f:
+                    raw_bytes = f.read()
+            except OSError as exc:
+                raise OSError(f"Unable to read image file '{image_input}': {exc}") from exc
             b64_str = base64.b64encode(raw_bytes).decode("utf-8")
             return b64_str, mime, raw_bytes
         elif isinstance(image_input, bytes):

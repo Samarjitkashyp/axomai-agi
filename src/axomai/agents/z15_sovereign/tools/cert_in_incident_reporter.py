@@ -69,17 +69,8 @@ class CertInIncidentReporter:
         is_compliant = elapsed_hours <= self.statutory_window_hours
         hours_remaining = max(0.0, round(self.statutory_window_hours - elapsed_hours, 2))
 
-        # Default IOCs if not provided
-        if not iocs:
-            dummy_hash = hashlib.sha256(f"{affected_system_name}_{incident_type}".encode()).hexdigest()
-            iocs = [
-                {"type": "SHA256", "value": dummy_hash, "context": "Malicious dropper binary signature"},
-                {"type": "IPV4_C2", "value": "185.220.101.45", "context": "Observed adversary C2 beacon IP"},
-                {"type": "MUTEX", "value": "Global\\AxomAI_Trap_Mutex_99", "context": "Adversary persistence lock"}
-            ]
-
-        if not affected_ips:
-            affected_ips = ["10.14.20.11", "10.14.20.15", "172.16.50.4"]
+        resolved_iocs: List[Dict[str, str]] = list(iocs) if iocs else []
+        resolved_ips: List[str] = list(affected_ips) if affected_ips else []
 
         # Classify into standard CERT-In category
         matched_category = CERT_IN_INCIDENT_CATEGORIES[4]  # Default Malicious Code / Ransomware
@@ -123,8 +114,10 @@ class CertInIncidentReporter:
                 "data_compromise_suspected": data_compromised
             },
             "section_3_technical_indicators": {
-                "affected_ip_addresses": affected_ips,
-                "indicators_of_compromise": iocs,
+                "affected_ip_addresses": resolved_ips,
+                "indicators_of_compromise": resolved_iocs,
+                "ioc_status": "PROVIDED" if resolved_iocs else "NOT_PROVIDED_PENDING_FORENSICS",
+                "affected_ips_status": "PROVIDED" if resolved_ips else "NOT_PROVIDED_PENDING_TRIAGE",
                 "log_synchronization_ntp_status": "COMPLIANT (Synchronized with National Physical Laboratory (NPL) / NIC NTP servers as per Direction No. 20(3)/2022)"
             },
             "section_4_containment_and_remediation": {

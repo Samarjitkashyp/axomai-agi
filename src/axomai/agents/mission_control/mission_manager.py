@@ -9,6 +9,7 @@ Manages the end-to-end closed-loop execution of strategic goals formulated by Co
 6. Updates World Model and Episodic Memory with full verified deliverables.
 """
 
+import logging
 import time
 import uuid
 from datetime import datetime, timezone
@@ -21,6 +22,8 @@ from axomai.agents.mission_control.artifact_store import mission_artifact_store,
 from axomai.memory.episodic_memory import episodic_memory
 from axomai.cognition.world_model import world_model
 from axomai.cognition.self_model import self_model
+
+logger = logging.getLogger(__name__)
 
 class AutonomousMissionManager:
     """Master executive controller for autonomous closed-loop mission orchestration."""
@@ -258,8 +261,8 @@ class AutonomousMissionManager:
                     "total_recoveries": total_recoveries
                 }
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to record episodic memory for mission %s: %s", mission_id, exc)
 
         result_record = {
             "mission_id": mission_id,

@@ -9,11 +9,12 @@ Transforms passive knowledge ingestion into empirical scientific learning:
 """
 
 import logging
+import re
 import threading
 import time
 import json
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -215,6 +216,220 @@ class PredictionEngine:
         return {
             "root_cause": root_cause,
             "remedial_policy": remedial_policy
+        }
+
+    def _match_metric_trajectory(
+        self,
+        pred: FalsifiablePrediction,
+        trajectories: Dict[str, Any],
+    ) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
+        """Finds a world_model.metric_trajectories series matching a prediction."""
+        if not isinstance(trajectories, dict) or not trajectories:
+            return None
+        target = (pred.target_entity or "").strip().lower()
+        domain = (pred.domain or "").strip().lower()
+        candidates = [target, f"{domain}.{target}", f"{domain}_{target}", domain]
+        lower_map = {str(k).lower(): str(k) for k in trajectories.keys()}
+        for cand in candidates:
+            if cand and cand in lower_map:
+                orig_key = lower_map[cand]
+                samples = trajectories.get(orig_key)
+                if isinstance(samples, list) and samples:
+                    return orig_key, samples
+        for k_low, orig_key in lower_map.items():
+            if target and (target in k_low or k_low in target):
+                samples = trajectories.get(orig_key)
+                if isinstance(samples, list) and samples:
+                    return orig_key, samples
+        return None
+
+    @staticmethod
+    def _evaluate_trajectory_outcome(
+        pred: FalsifiablePrediction,
+        metric_key: str,
+        samples: List[Dict[str, Any]],
+    ) -> Optional[Tuple[str, bool]]:
+        """Evaluates a pending prediction against numeric metric trajectory samples."""
+        vals: List[float] = []
+        for s in samples:
+            if isinstance(s, dict) and isinstance(s.get("value"), (int, float)):
+                vals.append(float(s["value"]))
+        if not vals:
+            return None
+
+        latest = vals[-1]
+        outcome_text = (pred.predicted_outcome or "").strip().lower()
+        is_correct: Optional[bool] = None
+
+        cmp_match = re.search(r"(>=|<=|==|>|<|=)\s*(-?\d+(?:\.\d+)?)", outcome_text)
+        if cmp_match:
+            op_str, num_str = cmp_match.group(1), float(cmp_match.group(2))
+            tol = max(0.05, 0.05 * abs(num_str))
+            if op_str == ">=":
+                is_correct = latest >= num_str
+            elif op_str == "<=":
+                is_correct = latest <= num_str
+            elif op_str == ">":
+                is_correct = latest > num_str
+            elif op_str == "<":
+                is_correct = latest < num_str
+            else:
+                is_correct = abs(latest - num_str) <= tol
+        elif any(k in outcome_text for k in ("increase", "improve", "rise", "higher", "up", "grow", "gain", "positive", "spike")):
+            if len(vals) >= 2:
+                prev = vals[-2] if vals[-1] != vals[-2] else vals[0]
+                is_correct = latest > prev
+            else:
+                is_correct = latest > 0.0
+        elif any(k in outcome_text for k in ("decrease", "drop", "fall", "lower", "down", "reduce", "decline", "negative")):
+            if len(vals) >= 2:
+                prev = vals[-2] if vals[-1] != vals[-2] else vals[0]
+                is_correct = latest < prev
+            else:
+                is_correct = latest < 0.0
+        elif any(k in outcome_text for k in ("stable", "steady", "unchanged", "flat", "nominal")):
+            if len(vals) >= 2:
+                prev = vals[-2]
+                rel_change = abs(latest - prev) / max(1.0, abs(prev))
+                is_correct = rel_change <= 0.10
+            else:
+                return None
+        elif any(k in outcome_text for k in ("success", "pass", "healthy", "confirmed", "true", "optimal")):
+            is_correct = (latest >= 0.5) if (0.0 <= latest <= 1.0) else (latest > 0.0)
+        elif any(k in outcome_text for k in ("fail", "error", "refuted", "false", "degrade", "breach")):
+            is_correct = (latest < 0.5) if (0.0 <= latest <= 1.0) else (latest <= 0.0)
+        else:
+            num_match = re.search(r"(-?\d+(?:\.\d+)?)", outcome_text)
+            if num_match:
+                target_val = float(num_match.group(1))
+                tol = max(0.05, 0.10 * abs(target_val))
+                is_correct = abs(latest - target_val) <= tol
+
+        if is_correct is None:
+            return None
+        actual_desc = f"Metric '{metric_key}' observed={round(latest, 4)} (samples={len(vals)})"
+        return actual_desc, bool(is_correct)
+
+    @staticmethod
+    def _match_mission_outcome(
+        pred: FalsifiablePrediction,
+        outcomes: List[Dict[str, Any]],
+    ) -> Optional[Tuple[str, bool]]:
+        """Matches a pending prediction against observed mission or entity outcome records."""
+        target = (pred.target_entity or "").strip().lower()
+        domain = (pred.domain or "").strip().lower()
+        pred_out = (pred.predicted_outcome or "").strip().lower()
+        expects_failure = any(k in pred_out for k in ("fail", "error", "refut", "false", "abort"))
+
+        for rec in outcomes:
+            if not isinstance(rec, dict):
+                continue
+            rec_pid = str(rec.get("prediction_id") or "").strip()
+            rec_target = str(rec.get("target_entity") or rec.get("entity_id") or rec.get("mission_id") or "").strip().lower()
+            rec_domain = str(rec.get("domain") or "").strip().lower()
+
+            matched = (
+                (rec_pid and rec_pid == pred.prediction_id)
+                or (target and rec_target and (target == rec_target or target in rec_target or rec_target in target))
+                or (domain and rec_domain and domain == rec_domain and not rec_target)
+            )
+            if not matched:
+                continue
+
+            if "is_correct" in rec and isinstance(rec["is_correct"], bool):
+                actual_str = str(rec.get("actual_outcome") or rec.get("outcome") or rec.get("status") or ("CONFIRMED" if rec["is_correct"] else "REFUTED"))
+                return actual_str, bool(rec["is_correct"])
+
+            if "success" in rec and isinstance(rec["success"], bool):
+                is_corr = (not rec["success"]) if expects_failure else rec["success"]
+                actual_str = str(rec.get("actual_outcome") or rec.get("outcome") or rec.get("status") or ("success" if rec["success"] else "failure"))
+                return actual_str, bool(is_corr)
+
+            actual_raw = rec.get("actual_outcome") or rec.get("outcome") or rec.get("status")
+            if isinstance(actual_raw, str) and actual_raw.strip():
+                actual_low = actual_raw.strip().lower()
+                if pred_out and (pred_out in actual_low or actual_low in pred_out):
+                    return actual_raw, True
+                if any(k in actual_low for k in ("success", "completed", "passed", "confirmed", "achieved", "ok")):
+                    return actual_raw, (not expects_failure)
+                if any(k in actual_low for k in ("fail", "error", "aborted", "refuted", "timeout")):
+                    return actual_raw, expects_failure
+
+            reward = rec.get("reward_score")
+            if isinstance(reward, (int, float)):
+                r_ok = float(reward) >= 0.5
+                is_corr = (not r_ok) if expects_failure else r_ok
+                return f"Mission reward_score={round(float(reward), 4)}", bool(is_corr)
+
+        return None
+
+    def auto_verify_pending_predictions(
+        self,
+        world_model: Any,
+        mission_outcomes: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Evaluates PENDING_VERIFICATION predictions against observed world_model.metric_trajectories
+        or mission outcomes and calls evaluate_prediction() automatically.
+        """
+        with self._lock:
+            pending = [
+                p for p in self.all_predictions.values()
+                if p.status == "PENDING_VERIFICATION"
+            ]
+
+        trajectories: Dict[str, Any] = getattr(world_model, "metric_trajectories", None) or {}
+        outcomes: List[Dict[str, Any]] = []
+        if isinstance(mission_outcomes, list):
+            outcomes.extend(mission_outcomes)
+        wm_outcomes = getattr(world_model, "mission_outcomes", None)
+        if isinstance(wm_outcomes, list):
+            outcomes.extend(wm_outcomes)
+        elif isinstance(wm_outcomes, dict):
+            for k, v in wm_outcomes.items():
+                if isinstance(v, dict):
+                    outcomes.append({"mission_id": k, **v})
+        wm_entities = getattr(world_model, "entities", None)
+        if isinstance(wm_entities, dict):
+            for eid, edata in wm_entities.items():
+                if isinstance(edata, dict) and any(f in edata for f in ("outcome", "actual_outcome", "success", "is_correct", "reward_score", "status")):
+                    outcomes.append({"entity_id": eid, **edata})
+
+        results: List[Dict[str, Any]] = []
+        confirmed_count = 0
+        refuted_count = 0
+
+        for pred in pending:
+            verdict = self._match_mission_outcome(pred, outcomes)
+            if verdict is None:
+                matched_traj = self._match_metric_trajectory(pred, trajectories)
+                if matched_traj is not None:
+                    metric_key, samples = matched_traj
+                    verdict = self._evaluate_trajectory_outcome(pred, metric_key, samples)
+
+            if verdict is not None:
+                actual_outcome, is_correct = verdict
+                eval_res = self.evaluate_prediction(
+                    prediction_id=pred.prediction_id,
+                    actual_outcome=actual_outcome,
+                    is_correct=is_correct,
+                )
+                results.append(eval_res)
+                if eval_res.get("status") == "CONFIRMED":
+                    confirmed_count += 1
+                elif eval_res.get("status") == "REFUTED":
+                    refuted_count += 1
+
+        with self._lock:
+            remaining_pending = sum(1 for p in self.all_predictions.values() if p.status == "PENDING_VERIFICATION")
+
+        return {
+            "checked_pending": len(pending),
+            "verified_count": len(results),
+            "confirmed_count": confirmed_count,
+            "refuted_count": refuted_count,
+            "remaining_pending": remaining_pending,
+            "results": results,
         }
 
     def get_empirical_performance(self) -> Dict[str, Any]:

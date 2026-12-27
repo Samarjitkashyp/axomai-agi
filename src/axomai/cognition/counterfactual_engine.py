@@ -8,14 +8,20 @@ Enables the AGI to simulate parallel futures before executing decisions:
 """
 
 import hashlib
+import json
 import logging
 import math
+import os
 import random
+import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from axomai.config import settings
 from axomai.memory.episodic_memory import episodic_memory
 
 logger = logging.getLogger(__name__)
@@ -45,6 +51,173 @@ class SimulatedBranch:
     prior_source: str = "bayesian_category_prior"
 
 
+class CausalDAG:
+    """Thread-safe persistent online Causal DAG stored in storage/causal_dag.json."""
+
+    def __init__(self, storage_path: Optional[Path] = None) -> None:
+        self.storage_path: Path = storage_path or (settings.STORAGE_DIR / "causal_dag.json")
+        self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._edges: Dict[str, Dict[str, Any]] = {}
+        self._load()
+
+    @staticmethod
+    def _edge_key(source: str, target: str) -> str:
+        return f"{source}->{target}"
+
+    def _load(self) -> None:
+        with self._lock:
+            if not self.storage_path.exists():
+                return
+            try:
+                raw = json.loads(self.storage_path.read_text(encoding="utf-8"))
+                edges = raw.get("edges", {}) if isinstance(raw, dict) else {}
+                if isinstance(edges, dict):
+                    for key, val in edges.items():
+                        if isinstance(val, dict) and val.get("source") and val.get("target"):
+                            self._edges[str(key)] = dict(val)
+            except Exception as exc:
+                logger.warning("Failed loading CausalDAG from %s: %s", self.storage_path, exc)
+
+    def _persist(self) -> None:
+        with self._lock:
+            payload = {
+                "edges": self._edges,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            tmp_path = self.storage_path.with_suffix(".json.tmp")
+            try:
+                tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+                os.replace(tmp_path, self.storage_path)
+            except Exception as exc:
+                logger.warning("Failed persisting CausalDAG to %s: %s", self.storage_path, exc)
+
+    def _would_create_cycle(self, source: str, target: str) -> bool:
+        """Returns True if adding source -> target creates a cycle in the DAG."""
+        if source == target:
+            return True
+        adj: Dict[str, List[str]] = {}
+        for edge in self._edges.values():
+            u = str(edge.get("source", ""))
+            v = str(edge.get("target", ""))
+            if u and v:
+                adj.setdefault(u, []).append(v)
+        q: deque[str] = deque([target])
+        seen: Set[str] = {target}
+        while q:
+            cur = q.popleft()
+            if cur == source:
+                return True
+            for nxt in adj.get(cur, []):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    q.append(nxt)
+        return False
+
+    def update_causal_edge(
+        self,
+        source: str,
+        target: str,
+        outcome_success: Optional[bool] = None,
+        effect_size: Optional[float] = None,
+        weight_delta: Optional[float] = None,
+        evidence: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Online update of a directed causal edge from observed outcomes."""
+        src = str(source or "").strip().lower()
+        tgt = str(target or "").strip().lower()
+        if not src or not tgt:
+            return {"updated": False, "reason": "empty_node"}
+
+        with self._lock:
+            key = self._edge_key(src, tgt)
+            if key not in self._edges and self._would_create_cycle(src, tgt):
+                logger.warning("Rejected cycle-forming causal edge '%s -> %s'", src, tgt)
+                return {"updated": False, "reason": "cycle_detected", "source": src, "target": tgt}
+
+            edge = self._edges.get(key) or {
+                "source": src,
+                "target": tgt,
+                "weight": 0.5,
+                "confidence": 0.0,
+                "observations": 0,
+                "positive_outcomes": 0,
+                "negative_outcomes": 0,
+                "last_effect": None,
+                "evidence": [],
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+            obs = int(edge.get("observations", 0)) + 1
+            pos = int(edge.get("positive_outcomes", 0))
+            neg = int(edge.get("negative_outcomes", 0))
+            weight = float(edge.get("weight", 0.5))
+
+            if outcome_success is True:
+                pos += 1
+            elif outcome_success is False:
+                neg += 1
+
+            if weight_delta is not None and math.isfinite(float(weight_delta)):
+                weight = _clamp(weight + float(weight_delta), 0.0, 1.0)
+            elif effect_size is not None and math.isfinite(float(effect_size)):
+                eff = _clamp(float(effect_size), 0.0, 1.0)
+                alpha = 1.0 / min(10.0, obs + 1.0)
+                weight = _clamp((1.0 - alpha) * weight + alpha * eff, 0.0, 1.0)
+                edge["last_effect"] = round(eff, 4)
+            elif outcome_success is not None:
+                weight = _clamp((pos + 1.0) / (pos + neg + 2.0), 0.0, 1.0)
+
+            confidence = round(1.0 - math.exp(-0.35 * obs), 4)
+            ev_list = list(edge.get("evidence", []))
+            if evidence:
+                ev_str = str(evidence).strip()
+                if ev_str and ev_str not in ev_list:
+                    ev_list.append(ev_str)
+                    if len(ev_list) > 5:
+                        ev_list = ev_list[-5:]
+
+            edge.update({
+                "source": src,
+                "target": tgt,
+                "weight": round(weight, 4),
+                "confidence": confidence,
+                "observations": obs,
+                "positive_outcomes": pos,
+                "negative_outcomes": neg,
+                "evidence": ev_list,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
+            self._edges[key] = edge
+            self._persist()
+            return {"updated": True, "edge": dict(edge)}
+
+    def get_causal_edges(
+        self,
+        source: Optional[str] = None,
+        target: Optional[str] = None,
+        min_weight: float = 0.0,
+        min_observations: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Returns persisted causal edges matching optional filters, sorted by strength."""
+        src_filter = source.strip().lower() if source else None
+        tgt_filter = target.strip().lower() if target else None
+        with self._lock:
+            matched: List[Dict[str, Any]] = []
+            for edge in self._edges.values():
+                if src_filter and str(edge.get("source", "")).lower() != src_filter:
+                    continue
+                if tgt_filter and str(edge.get("target", "")).lower() != tgt_filter:
+                    continue
+                if float(edge.get("weight", 0.0)) < float(min_weight):
+                    continue
+                if int(edge.get("observations", 0)) < int(min_observations):
+                    continue
+                matched.append(dict(edge))
+        matched.sort(key=lambda e: float(e.get("weight", 0.0)) * max(0.1, float(e.get("confidence", 0.1))), reverse=True)
+        return matched
+
+
 class CounterfactualEngine:
     """Deliberative simulator computing predictive consequences and counterfactual regret."""
 
@@ -55,8 +228,9 @@ class CounterfactualEngine:
         "direct": ("direct", "fast_path", "bypass"),
     }
 
-    def __init__(self) -> None:
+    def __init__(self, causal_dag_path: Optional[Path] = None) -> None:
         self.simulation_history: List[Dict[str, Any]] = []
+        self.causal_dag = CausalDAG(storage_path=causal_dag_path)
         # Bayesian Beta/Normal priors per action category (updated by observed outcomes)
         self._historical_priors: Dict[str, Dict[str, float]] = {
             "cache": {
@@ -183,7 +357,63 @@ class CounterfactualEngine:
             prior["risk_alpha"] += rk
             prior["risk_beta"] += (1.0 - rk)
 
+        self.causal_dag.update_causal_edge(
+            source=f"action:{cat}",
+            target="outcome:reward",
+            outcome_success=(r >= 0.5),
+            effect_size=r,
+            evidence=f"Observed reward={round(r, 3)} for {category_or_name}",
+        )
+        if observed_latency_ms is not None and math.isfinite(float(observed_latency_ms)):
+            self.causal_dag.update_causal_edge(
+                source=f"action:{cat}",
+                target="outcome:low_latency",
+                outcome_success=(float(observed_latency_ms) <= 150.0),
+                evidence=f"Observed latency={round(float(observed_latency_ms), 1)}ms",
+            )
+        if observed_risk is not None and math.isfinite(float(observed_risk)):
+            self.causal_dag.update_causal_edge(
+                source=f"action:{cat}",
+                target="outcome:low_risk",
+                outcome_success=(float(observed_risk) <= 0.25),
+                evidence=f"Observed risk={round(float(observed_risk), 3)}",
+            )
+
         return {"category": cat, "samples": prior["samples"], "updated_reward_mean": round(prior["reward_alpha"] / (prior["reward_alpha"] + prior["reward_beta"]), 4)}
+
+    def update_causal_edge(
+        self,
+        source: str,
+        target: str,
+        outcome_success: Optional[bool] = None,
+        effect_size: Optional[float] = None,
+        weight_delta: Optional[float] = None,
+        evidence: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Updates a persistent online causal edge in the engine's CausalDAG."""
+        return self.causal_dag.update_causal_edge(
+            source=source,
+            target=target,
+            outcome_success=outcome_success,
+            effect_size=effect_size,
+            weight_delta=weight_delta,
+            evidence=evidence,
+        )
+
+    def get_causal_edges(
+        self,
+        source: Optional[str] = None,
+        target: Optional[str] = None,
+        min_weight: float = 0.0,
+        min_observations: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Retrieves persisted causal edges from the engine's CausalDAG."""
+        return self.causal_dag.get_causal_edges(
+            source=source,
+            target=target,
+            min_weight=min_weight,
+            min_observations=min_observations,
+        )
 
     def _query_episodic_prior(self, category: str) -> Optional[Tuple[float, float]]:
         """Attempts to derive empirical reward mean & std from episodic memory."""
@@ -307,6 +537,17 @@ class CounterfactualEngine:
                 est_cost = _clamp(est_cost + cost_delta, 0.0, 1.0)
                 est_latency = max(1.0, est_latency * lat_factor)
                 risk = _clamp(risk + risk_delta, 0.01, 1.0)
+
+            # Incorporate learned online CausalDAG edges for this action category
+            dag_edges = self.causal_dag.get_causal_edges(source=f"action:{category}", min_observations=1)
+            for edge in dag_edges:
+                if edge.get("target") == "outcome:reward":
+                    dag_adj = (float(edge.get("weight", 0.5)) - 0.5) * 0.12 * float(edge.get("confidence", 0.5))
+                    pred_reward = _clamp(pred_reward + dag_adj, 0.0, 1.0)
+                    ripples.append(
+                        f"Online CausalDAG prior: {edge['source']} -> {edge['target']} "
+                        f"(w={edge['weight']}, obs={edge['observations']})"
+                    )
 
             norm_latency = min(1.0, est_latency / 1000.0)
 

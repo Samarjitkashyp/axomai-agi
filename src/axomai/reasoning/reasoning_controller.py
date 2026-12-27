@@ -7,6 +7,8 @@ import re
 from collections import deque
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from axomai.cognition.counterfactual_engine import counterfactual_engine
+
 
 _SOURCE_RELIABILITY_PRIORS: Dict[str, float] = {
     "verified": 0.92,
@@ -261,6 +263,23 @@ class ReasoningController:
             for m in re.finditer(r"([a-z0-9_ ]+?)\s+(?:because of|due to)\s+([a-z0-9_ ]+)", txt, flags=re.IGNORECASE):
                 edges.append((m.group(2).strip().lower(), m.group(1).strip().lower()))
 
+        persisted_dag_edges_used = 0
+        if ctx.get("include_persisted_causal_dag", True):
+            combined_text = " ".join(texts).lower()
+            existing_set = set(edges)
+            for edge in counterfactual_engine.get_causal_edges(min_weight=0.45):
+                u = str(edge.get("source", "")).strip().lower()
+                v = str(edge.get("target", "")).strip().lower()
+                if not u or not v:
+                    continue
+                u_norm = u.split(":", 1)[-1]
+                v_norm = v.split(":", 1)[-1]
+                if ctx.get("use_all_causal_dag_edges") or u_norm in combined_text or v_norm in combined_text:
+                    if (u, v) not in existing_set:
+                        edges.append((u, v))
+                        existing_set.add((u, v))
+                        persisted_dag_edges_used += 1
+
         adj: Dict[str, List[str]] = {}
         in_deg: Dict[str, int] = {}
         for u, v in edges:
@@ -287,6 +306,7 @@ class ReasoningController:
             "root_causes": root_causes[:6],
             "causal_chain_found": len(edges) > 0,
             "max_causal_depth": max_depth,
+            "persisted_dag_edges_used": persisted_dag_edges_used,
         }
 
     def reason(self, problem: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

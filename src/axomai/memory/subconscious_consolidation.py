@@ -17,6 +17,7 @@ from typing import Dict, Any, List, Optional
 from pydantic import BaseModel, Field
 
 from axomai.config import settings
+from axomai.cognition.counterfactual_engine import counterfactual_engine
 from axomai.memory.semantic_graph_memory import semantic_graph_memory
 from axomai.memory.episodic_memory import episodic_memory
 
@@ -220,6 +221,7 @@ class SubconsciousConsolidationDaemon:
         and abstracts higher-order generalized axioms rather than copying raw specific episodes.
         """
         axioms_added = 0
+        dag_edges_consolidated = 0
         try:
             with episodic_memory._get_connection() as conn:
                 cursor = conn.cursor()
@@ -276,6 +278,28 @@ class SubconsciousConsolidationDaemon:
                     twin.abstracted_axioms.append(axiom)
                     axioms_added += 1
 
+            # Reinforce online CausalDAG from consolidated high-reward domain clusters
+            for dom, lessons in domain_clusters.items():
+                if lessons:
+                    counterfactual_engine.update_causal_edge(
+                        source=f"domain:{dom.lower()}",
+                        target="outcome:high_reward",
+                        outcome_success=True,
+                        effect_size=0.80,
+                        evidence=f"Consolidated {len(lessons)} high-reward episodes",
+                    )
+
+            # Synthesize empirical causal laws from persisted CausalDAG alongside heuristics
+            for edge in counterfactual_engine.get_causal_edges(min_weight=0.55, min_observations=1)[:5]:
+                law = (
+                    f"Empirical Causal Law: '{edge['source']}' -> '{edge['target']}' "
+                    f"(weight={edge['weight']}, obs={edge['observations']}, conf={edge['confidence']})."
+                )
+                dag_edges_consolidated += 1
+                if law not in twin.abstracted_axioms:
+                    twin.abstracted_axioms.append(law)
+                    axioms_added += 1
+
             # Also retain top 10 high-reward concrete policies
             for r in rows[:10]:
                 concrete = r["lesson_learned"]
@@ -291,6 +315,7 @@ class SubconsciousConsolidationDaemon:
         return {
             "axioms_synthesized": axioms_added,
             "total_axioms": len(twin.abstracted_axioms),
+            "causal_dag_edges_consolidated": dag_edges_consolidated,
             "status": "ABSTRACTED"
         }
 

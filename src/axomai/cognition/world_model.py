@@ -109,8 +109,45 @@ class WorldModel:
                 logger.warning("WorldModel failed to persist entity '%s': %s", entity_id, exc)
                 return False
 
-    def discover_environment(self) -> None:
-        """Autonomously inspects and builds an accurate representation of the host system."""
+    def _persist_entities_batch(self, entities: Dict[str, Dict[str, Any]]) -> bool:
+        """Persists multiple entities in a single atomic SQLite transaction."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            try:
+                with self._get_connection() as conn:
+                    conn.executemany(
+                        "INSERT INTO world_entities(entity_id, data_json, updated_at) VALUES (?, ?, ?) "
+                        "ON CONFLICT(entity_id) DO UPDATE SET data_json=excluded.data_json, updated_at=excluded.updated_at",
+                        [(eid, json.dumps(data), now_iso) for eid, data in entities.items()],
+                    )
+                    conn.commit()
+                return True
+            except Exception as exc:
+                logger.warning("WorldModel failed to batch-persist entities: %s", exc)
+                return False
+
+    @staticmethod
+    def _t_critical_95(df: int) -> float:
+        """Returns two-sided 95% Student-t critical value for given degrees of freedom."""
+        table = {
+            1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
+            6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+            12: 2.179, 15: 2.131, 20: 2.086, 25: 2.060, 30: 2.042,
+        }
+        if df <= 0:
+            return 2.576
+        if df in table:
+            return table[df]
+        if df > 30:
+            return 1.96 + (2.4 / max(30, df))
+        keys = sorted(table.keys())
+        for k in keys:
+            if k >= df:
+                return table[k]
+        return 1.96
+
+    def discover_environment(self) -> Dict[str, Any]:
+        """Autonomously inspects, models, and persists an accurate representation of the host system."""
         now = datetime.now(timezone.utc).isoformat()
         
         # 1. Real Host Compute Environment
@@ -172,10 +209,10 @@ class WorldModel:
             "last_discovered": now
         }
         
-        for eid in ("host_system", "storage_telemetry", "cognitive_memory_store", "orchestration_gateway"):
-            if eid in self.entities:
-                self._persist_entity(eid, self.entities[eid])
+        discovered_ids = ("host_system", "storage_telemetry", "cognitive_memory_store", "orchestration_gateway")
+        self._persist_entities_batch({eid: self.entities[eid] for eid in discovered_ids if eid in self.entities})
         self.last_updated = now
+        return {eid: self.entities[eid] for eid in discovered_ids if eid in self.entities}
 
     def register_entity(self, entity_id: str, entity_data: Dict[str, Any]) -> None:
         """Dynamically registers any real-world entity observed by agents or tools."""
@@ -186,9 +223,6 @@ class WorldModel:
             **entity_data
         }
         self._persist_entity(entity_id, self.entities[entity_id])
-        for eid in ("host_system", "storage_telemetry", "cognitive_memory_store", "orchestration_gateway"):
-            if eid in self.entities:
-                self._persist_entity(eid, self.entities[eid])
         self.last_updated = now
 
     def update_entity(self, entity_id: str, updates: Dict[str, Any]) -> None:
@@ -276,7 +310,17 @@ class WorldModel:
         intercept = mean_y - slope_per_hour * mean_x
 
         residuals = [y - (intercept + slope_per_hour * x) for x, y in zip(xs, ys)]
-        rmse = math.sqrt(sum(r * r for r in residuals) / max(1, n))
+        df = max(1, n - 2) if n > 2 else 1
+        s_e = math.sqrt(sum(r * r for r in residuals) / df)
+        mean_meas_unc = sum(max(0.0, float(s.get("uncertainty", 0.05))) for s in samples) / n
+
+        x_target = xs[-1] + horizon_hours
+        leverage = 1.0 + (1.0 / n) + (((x_target - mean_x) ** 2) / denom if denom > 1e-9 else 0.0)
+        pred_var = (s_e ** 2) * leverage + (mean_meas_unc ** 2)
+        pred_std = math.sqrt(max(0.0, pred_var))
+        t_crit = self._t_critical_95(n - 2)
+        margin = t_crit * pred_std
+
         v_last = ys[-1]
         projected = round(v_last + (slope_per_hour * horizon_hours), 2)
         trend = "INCREASING" if slope_per_hour > 0.05 else ("DECREASING" if slope_per_hour < -0.05 else "STABLE")
@@ -289,8 +333,9 @@ class WorldModel:
             "slope_per_hour": round(slope_per_hour, 4),
             "projected_horizon_hours": horizon_hours,
             "projected_value": projected,
-            "uncertainty": round(rmse, 4),
-            "prediction_interval_95": [round(projected - 1.96 * rmse, 2), round(projected + 1.96 * rmse, 2)],
+            "uncertainty": round(s_e, 4),
+            "prediction_std": round(pred_std, 4),
+            "prediction_interval_95": [round(projected - margin, 2), round(projected + margin, 2)],
             "trend": trend,
         }
 

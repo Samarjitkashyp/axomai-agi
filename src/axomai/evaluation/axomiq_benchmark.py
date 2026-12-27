@@ -257,6 +257,37 @@ class AXOMIQBenchmark:
             "benchmark_latency_sec": round(time.time() - t0, 2),
         }
 
+    def evaluate_generalization_gate(
+        self,
+        orchestrator_callable: Callable[[str], str],
+        max_gap_pct: float = 35.0,
+        min_hidden_score_pct: float = 50.0,
+    ) -> Dict[str, Any]:
+        """
+        Runs AXOMIQBenchmark across visible and hidden splits and evaluates whether
+        the Generalization Gap and hidden-suite score pass promotion thresholds.
+        """
+        report = self.run_benchmark(orchestrator_callable)
+        gen_gap = float(report.get("generalization_gap_pct", 0.0))
+        hidden_score = float(report.get("hidden_suite", {}).get("weighted_score_pct", 0.0))
+
+        reasons: List[str] = []
+        if gen_gap > max_gap_pct:
+            reasons.append(
+                f"Generalization Gap {gen_gap}% exceeds max allowed {max_gap_pct}%."
+            )
+        if hidden_score < min_hidden_score_pct:
+            reasons.append(
+                f"Hidden suite score {hidden_score}% is below minimum {min_hidden_score_pct}%."
+            )
+
+        gate_passed = len(reasons) == 0
+        report["generalization_gate_passed"] = gate_passed
+        report["max_allowed_gap_pct"] = max_gap_pct
+        report["min_hidden_score_pct"] = min_hidden_score_pct
+        report["gate_reason"] = "NOMINAL_GENERALIZATION" if gate_passed else "; ".join(reasons)
+        return report
+
     def _evaluate_suite(self, task_list: List[BenchmarkTask], orchestrator_callable: Callable[[str], str]) -> Dict[str, Any]:
         passed_count = 0
         total_weight = sum(t.weight for t in task_list)

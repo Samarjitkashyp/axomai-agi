@@ -124,14 +124,21 @@ class CapabilityAcquisitionEngine:
         self.acquisition_history.append(record)
         return record
 
-    def synthesize_and_acquire_for_goal(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+    def synthesize_and_acquire_for_goal(
+        self,
+        goal: Dict[str, Any],
+        max_repair_attempts: int = 2,
+    ) -> Dict[str, Any]:
         """
-        Synthesizes a production-grade sandboxed tool tailored to an unmet strategic goal,
-        verifies it with automated unit tests, and permanently registers it into runtime capability registry.
+        Synthesizes a production-grade sandboxed tool tailored to an unmet strategic goal
+        via an iterative LLM Code + Unit-Test -> run_sandboxed_python traceback-repair loop
+        (up to max_repair_attempts), falling back cleanly to Z4 Tool Forge or the
+        deterministic analytical kernel when llm_brain is offline.
         """
         import re
+        from axomai.evolution.autonomous_developer import forge_and_repair_in_sandbox
+
         goal_title = goal.get("title", "Autonomous Domain Tool")
-        goal_id = goal.get("goal_id", "gen")
         tool_name = goal.get("tool_name") or f"tool_{re.sub(r'[^a-zA-Z0-9_]', '_', goal_title.lower()[:24]).strip('_')}"
         category = goal.get("target_agent", "general")
         directive = goal.get("action_directive", goal_title)
@@ -143,6 +150,33 @@ class CapabilityAcquisitionEngine:
                 "capability_name": tool_name,
                 "message": f"Tool '{tool_name}' already active in runtime registry."
             }
+
+        # 0. Iterative LLM Code + Unit-Test -> Sandbox Traceback Repair Loop
+        forge_loop_res = forge_and_repair_in_sandbox(
+            challenge=f"{goal_title}: {directive}",
+            max_repair_attempts=max_repair_attempts,
+        )
+        if forge_loop_res.get("success"):
+            acq_res = self.acquire_capability(
+                capability_name=tool_name,
+                category=category,
+                description=forge_loop_res.get("description", directive),
+                python_code=forge_loop_res["code"],
+                test_inputs=forge_loop_res["test_inputs"],
+                expected_outputs=forge_loop_res["expected_outputs"],
+                security_level="LOW",
+            )
+            acq_res["synthesizer"] = forge_loop_res["synthesizer"]
+            acq_res["repair_attempts"] = forge_loop_res["repair_attempts"]
+            acq_res["repair_history"] = forge_loop_res["repair_history"]
+            return acq_res
+
+        if not forge_loop_res.get("offline"):
+            self_model.record_failure_mode(
+                domain="capability_acquisition",
+                error_context=f"LLM skill forge failed for '{tool_name}': {forge_loop_res.get('error')}",
+                mitigation="Engaging Z4 Tool Forge / deterministic analytical kernel fallback",
+            )
 
         # 1. Attempt High-Fidelity Z4 Nexus Tool Forge with Z Sentinel AST Verification
         forge_diagnostic = None
@@ -167,7 +201,8 @@ class CapabilityAcquisitionEngine:
                     "category": category,
                     "synthesizer": "Z4_NEXUS_TOOL_FORGE",
                     "ast_audit": "PASSED",
-                    "description": directive
+                    "description": directive,
+                    "repair_attempts": forge_loop_res.get("repair_attempts", 0),
                 }
             else:
                 forge_diagnostic = forge_res.get("error", "Z4 Tool Forge AST or Sandbox rejection")
@@ -208,7 +243,7 @@ class CapabilityAcquisitionEngine:
             {"status": "OPTIMIZATION_EXECUTED", "directive": safe_directive, "input_value": 4.0, "optimized_value": 8.0, "delta": 4.0}
         ]
 
-        return self.acquire_capability(
+        fallback_res = self.acquire_capability(
             capability_name=tool_name,
             category=category,
             description=f"Autonomously synthesized tool for directive: {directive}",
@@ -217,6 +252,10 @@ class CapabilityAcquisitionEngine:
             expected_outputs=expected_outputs,
             security_level="LOW"
         )
+        fallback_res["synthesizer"] = "DETERMINISTIC_FALLBACK"
+        fallback_res["repair_attempts"] = forge_loop_res.get("repair_attempts", 0)
+        fallback_res["fallback_reason"] = forge_loop_res.get("error")
+        return fallback_res
 
 capability_acquisition_engine = CapabilityAcquisitionEngine()
 

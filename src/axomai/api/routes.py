@@ -4,6 +4,7 @@ import html
 import logging
 import mimetypes
 import shutil
+import time
 import uuid
 import json
 import urllib.parse
@@ -14,6 +15,7 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Q
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy import desc, text
 
 from axomai.config import settings
@@ -43,6 +45,64 @@ from axomai.agency.web_operator import browser_navigator, credential_vault, secu
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
 agent = Z1AlphaAgent()
+
+EPHEMERAL_DOC_TTL_SECONDS = int(os.getenv("AXOMAI_DOC_TTL_SECONDS", "1800"))
+
+
+def _tag_ephemeral_document(
+    session: Session,
+    doc_record: Document,
+    session_id: Optional[str] = None,
+    ttl_seconds: int = EPHEMERAL_DOC_TTL_SECONDS,
+) -> None:
+    """Attach session_id and expires_at TTL metadata so uploaded files are auto-cleaned on session expiry."""
+    meta = dict(doc_record.metadata_ or {})
+    meta["session_id"] = (session_id or "ephemeral").strip() or "ephemeral"
+    meta["expires_at"] = time.time() + max(60, int(ttl_seconds))
+    doc_record.metadata_ = meta
+    flag_modified(doc_record, "metadata_")
+    session.commit()
+
+
+def cleanup_expired_or_session_documents(session_id: Optional[str] = None) -> int:
+    """Deletes expired documents (or all documents for a specific session_id) from DB and disk."""
+    now = time.time()
+    deleted = 0
+    upload_root = (settings.STORAGE_DIR / "uploads").resolve()
+    try:
+        with Session(sync_engine) as session:
+            docs = session.query(Document).all()
+            for doc in docs:
+                meta = doc.metadata_ if isinstance(doc.metadata_, dict) else {}
+                doc_sess = meta.get("session_id")
+                exp = meta.get("expires_at")
+                should_delete = False
+                if session_id and doc_sess == session_id:
+                    should_delete = True
+                elif exp is not None:
+                    try:
+                        if now > float(exp):
+                            should_delete = True
+                    except (TypeError, ValueError):
+                        pass
+                if not should_delete:
+                    continue
+                if doc.file_path:
+                    try:
+                        fpath = Path(doc.file_path).resolve()
+                        if fpath.is_relative_to(upload_root) and fpath.exists():
+                            fpath.unlink(missing_ok=True)
+                    except Exception as f_err:
+                        logger.warning("Failed removing expired upload file %s: %s", doc.file_path, f_err)
+                session.delete(doc)
+                deleted += 1
+            if deleted:
+                session.commit()
+    except Exception as exc:
+        logger.warning("Ephemeral document cleanup skipped: %s", exc)
+    return deleted
+
+
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
@@ -348,9 +408,24 @@ def get_document_page_text(document_id: str, page_number: int, db: Session = Dep
         "tables": target_page.get("tables", []) if target_page else []
     }
 
+class SessionCleanupRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=128)
+
+
+@router.post("/documents/cleanup-session", dependencies=[Depends(_require_api_key)])
+def cleanup_session_documents(req: SessionCleanupRequest, _: None = Depends(_require_api_key)):
+    """Deletes all uploaded documents belonging to an ended/expired browser session."""
+    removed = cleanup_expired_or_session_documents(session_id=req.session_id)
+    return {"success": True, "session_id": req.session_id, "deleted_count": removed}
+
+
 @router.post("/upload", dependencies=[Depends(_require_api_key)])
-def upload_file(file: UploadFile = File(...), _: None = Depends(_require_api_key)):
-    """Upload a single file, audit with Z Sentinel, parse into UDM with Z1 Alpha, and cache in PostgreSQL"""
+def upload_file(
+    file: UploadFile = File(...),
+    session_id: Optional[str] = Form(default=None),
+    _: None = Depends(_require_api_key),
+):
+    """Upload a single file, audit with Z Sentinel, parse into UDM with Z1 Alpha, and cache in PostgreSQL with session TTL."""
     try:
         # 1. Stream-read bounded bytes and inspect header for Z Sentinel Malware Inspection
         filename = file.filename or "unnamed_document"
@@ -378,6 +453,8 @@ def upload_file(file: UploadFile = File(...), _: None = Depends(_require_api_key
 
         with Session(sync_engine) as session:
             doc_record = session.query(Document).filter(Document.file_hash == udm.file.file_hash).first()
+            if doc_record:
+                _tag_ephemeral_document(session, doc_record, session_id=session_id)
             doc_id = str(doc_record.id) if doc_record else None
 
         # Generate Instant Executive Summary & Tailored Follow-up Prompts
@@ -406,7 +483,11 @@ def upload_file(file: UploadFile = File(...), _: None = Depends(_require_api_key
         raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
 
 @router.post("/upload-batch", dependencies=[Depends(_require_api_key)])
-def upload_batch(files: List[UploadFile] = File(...), _: None = Depends(_require_api_key)):
+def upload_batch(
+    files: List[UploadFile] = File(...),
+    session_id: Optional[str] = Form(default=None),
+    _: None = Depends(_require_api_key),
+):
     """Upload up to 10 files simultaneously with Z Sentinel security inspection & Z1 Alpha indexing"""
     if len(files) > 10:
         raise HTTPException(
@@ -441,6 +522,8 @@ def upload_batch(files: List[UploadFile] = File(...), _: None = Depends(_require
 
             with Session(sync_engine) as session:
                 doc_record = session.query(Document).filter(Document.file_hash == udm.file.file_hash).first()
+                if doc_record:
+                    _tag_ephemeral_document(session, doc_record, session_id=session_id)
                 doc_id = str(doc_record.id) if doc_record else None
 
             uploaded_results.append({

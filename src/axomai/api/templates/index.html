@@ -964,6 +964,7 @@
 
         const formData = new FormData();
         formData.append('file', file);
+        formData.append('session_id', currentSessionId);
         try {
           const res = await fetch('/api/upload', {
             method: 'POST',
@@ -1309,11 +1310,33 @@
       }
     }
 
+    function cleanupSessionDocuments(sessionId, useBeacon = false) {
+      if (!sessionId) return;
+      const payload = JSON.stringify({ session_id: sessionId });
+      if (useBeacon && navigator.sendBeacon) {
+        try {
+          navigator.sendBeacon('/api/documents/cleanup-session', new Blob([payload], { type: 'application/json' }));
+          return;
+        } catch (_) {}
+      }
+      fetch('/api/documents/cleanup-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true
+      }).catch(() => {});
+    }
+
+    window.addEventListener('pagehide', () => {
+      cleanupSessionDocuments(currentSessionId, true);
+    });
+
     function clearChatUI() {
       if (activeStreamController) {
         activeStreamController.abort();
         activeStreamController = null;
       }
+      cleanupSessionDocuments(currentSessionId, false);
       currentSessionId = generateSessionId();
       setStreamingState(false);
 

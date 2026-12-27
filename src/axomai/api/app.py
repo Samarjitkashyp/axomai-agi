@@ -1,4 +1,5 @@
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
@@ -7,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
 from axomai.config import settings
-from axomai.api.routes import router as api_router
+from axomai.api.routes import router as api_router, cleanup_expired_or_session_documents
 from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler
 from axomai.db.session import sync_engine
 
@@ -46,9 +47,19 @@ async def lifespan(app: FastAPI):
     """Manage background daemons and DB connection pools across FastAPI startup and shutdown."""
     task_scheduler.set_executor(_chronos_orchestrator_executor)
     task_scheduler.start_background_daemon(poll_interval_seconds=60)
+    sweeper_stop = threading.Event()
+
+    def _ephemeral_doc_sweeper() -> None:
+        while not sweeper_stop.wait(timeout=120):
+            cleanup_expired_or_session_documents()
+
+    sweeper_thread = threading.Thread(target=_ephemeral_doc_sweeper, name="ephemeral-doc-sweeper", daemon=True)
+    sweeper_thread.start()
     try:
         yield
     finally:
+        sweeper_stop.set()
+        sweeper_thread.join(timeout=2.0)
         task_scheduler.stop_background_daemon()
         task_scheduler.set_executor(None)
         sync_engine.dispose()

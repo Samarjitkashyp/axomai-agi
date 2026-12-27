@@ -253,6 +253,22 @@
           autocomplete="off"
         />
 
+        <!-- Voice Language & Mic Input Button -->
+        <select id="voice-lang-select" class="bg-transparent text-[11px] text-slate-400 hover:text-sky-300 border-0 focus:outline-none cursor-pointer pr-1 hidden sm:block" title="Voice Language">
+          <option value="en-IN" class="bg-slate-900">EN</option>
+          <option value="hi-IN" class="bg-slate-900">HI</option>
+          <option value="bn-IN" class="bg-slate-900">AS/BN</option>
+        </select>
+        <button
+          type="button"
+          id="voice-mic-btn"
+          onclick="toggleVoiceInput()"
+          class="p-2 sm:p-2.5 rounded-xl text-slate-400 hover:text-sky-400 hover:bg-slate-700/50 transition-colors flex items-center justify-center shrink-0"
+          title="Speak your query (Voice Input)"
+        >
+          <i data-lucide="mic" class="w-4 h-4"></i>
+        </button>
+
         <!-- Send Action Button -->
         <button 
           type="submit" 
@@ -1280,6 +1296,17 @@
               <i data-lucide="loader-2" class="w-4 h-4 animate-spin text-sky-400"></i> Processing instruction...
             </span>
           </div>
+          <div id="${id}-actions" class="hidden pt-2 border-t border-slate-700/40 flex flex-wrap items-center gap-2">
+            <button type="button" onclick="speakAssistantMessage('${id}')" class="px-2.5 py-1 rounded-lg border border-slate-700 hover:border-sky-500/60 bg-slate-800/70 hover:bg-slate-800 text-[11px] text-slate-300 hover:text-sky-300 flex items-center gap-1.5 transition-colors">
+              <i data-lucide="volume-2" class="w-3.5 h-3.5 text-sky-400"></i>
+              <span>Listen</span>
+            </button>
+            <button type="button" onclick="downloadAssistantReport('${id}')" class="px-2.5 py-1 rounded-lg border border-slate-700 hover:border-emerald-500/60 bg-slate-800/70 hover:bg-slate-800 text-[11px] text-slate-300 hover:text-emerald-300 flex items-center gap-1.5 transition-colors">
+              <i data-lucide="file-down" class="w-3.5 h-3.5 text-emerald-400"></i>
+              <span>Download Report</span>
+            </button>
+            <div id="${id}-audio-slot" class="w-full hidden pt-1"></div>
+          </div>
         </div>
       `;
       container.appendChild(div);
@@ -1289,11 +1316,16 @@
 
     function updateAssistantContent(id, text) {
       const body = document.getElementById(`${id}-body`);
+      const actions = document.getElementById(`${id}-actions`);
       if (body) {
+        body.dataset.rawText = text;
         const rawHtml = typeof marked !== 'undefined'
           ? marked.parse(text)
           : escapeHtml(text).replace(/\n/g, '<br>');
         body.innerHTML = sanitizeHtml(rawHtml);
+        if (actions && text && !text.startsWith('System Notice:')) {
+          actions.classList.remove('hidden');
+        }
         body.querySelectorAll('a').forEach(a => {
           const href = a.getAttribute('href') || '';
           if (href.startsWith('http') || href.startsWith('/api/download/')) {
@@ -1308,6 +1340,94 @@
         container.scrollTop = container.scrollHeight;
         lucide.createIcons();
       }
+    }
+
+    let activeRecognition = null;
+    function toggleVoiceInput() {
+      const btn = document.getElementById('voice-mic-btn');
+      const input = document.getElementById('user-query-input');
+      const langSel = document.getElementById('voice-lang-select');
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        alert('Voice input is not supported in this browser. Please type your query.');
+        return;
+      }
+      if (activeRecognition) {
+        activeRecognition.stop();
+        activeRecognition = null;
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = langSel ? langSel.value : 'en-IN';
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      activeRecognition = rec;
+      if (btn) btn.classList.add('text-rose-400', 'ring-2', 'ring-rose-500/50', 'animate-pulse');
+      rec.onresult = (event) => {
+        const transcript = Array.from(event.results).map(r => r[0].transcript).join(' ');
+        if (input) input.value = transcript;
+      };
+      rec.onend = () => {
+        activeRecognition = null;
+        if (btn) btn.classList.remove('text-rose-400', 'ring-2', 'ring-rose-500/50', 'animate-pulse');
+      };
+      rec.onerror = () => {
+        activeRecognition = null;
+        if (btn) btn.classList.remove('text-rose-400', 'ring-2', 'ring-rose-500/50', 'animate-pulse');
+      };
+      rec.start();
+    }
+
+    async function speakAssistantMessage(id) {
+      const body = document.getElementById(`${id}-body`);
+      const slot = document.getElementById(`${id}-audio-slot`);
+      const langSel = document.getElementById('voice-lang-select');
+      if (!body || !slot) return;
+      const raw = (body.dataset.rawText || body.innerText || '').trim().slice(0, 1200);
+      if (!raw) return;
+      const uiLang = langSel ? langSel.value : 'en-IN';
+      const ttsLang = uiLang.startsWith('hi') ? 'hi' : (uiLang.startsWith('bn') ? 'as' : 'en');
+      slot.classList.remove('hidden');
+      slot.innerHTML = '<span class="text-[11px] text-sky-400">Synthesizing Z6 Hermes voice...</span>';
+      try {
+        const res = await fetch(`/api/voice/synthesize?text=${encodeURIComponent(raw)}&language=${encodeURIComponent(ttsLang)}`, { method: 'POST' });
+        const data = await res.json();
+        if (data.audio_filename) {
+          slot.innerHTML = `<audio controls autoplay class="w-full h-8" src="/api/voice/audio/${encodeURIComponent(data.audio_filename)}"></audio>`;
+        } else {
+          slot.innerHTML = '<span class="text-[11px] text-amber-300">Audio unavailable for this response.</span>';
+        }
+      } catch (e) {
+        slot.innerHTML = '<span class="text-[11px] text-rose-400">Voice synthesis failed.</span>';
+      }
+    }
+
+    async function downloadAssistantReport(id) {
+      const body = document.getElementById(`${id}-body`);
+      if (!body) return;
+      const raw = (body.dataset.rawText || body.innerText || '').trim();
+      if (!raw) return;
+      try {
+        const res = await fetch('/api/export/report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            document_title: 'AxomAI Intelligence Brief',
+            messages: [{ role: 'assistant', content: raw }],
+            format: 'html'
+          })
+        });
+        if (!res.ok) return;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `AxomAI_Report_${Date.now()}.html`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (_) {}
     }
 
     function cleanupSessionDocuments(sessionId, useBeacon = false) {

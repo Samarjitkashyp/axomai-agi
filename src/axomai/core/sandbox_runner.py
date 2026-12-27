@@ -103,8 +103,8 @@ def run_sandboxed_python(
             cpu_lim = max(1, int(timeout_seconds) + 1)
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
             resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
-        except Exception:
-            pass
+        except Exception as exc:
+            sys.stderr.write(f"[sandbox_runner] Warning: failed to apply POSIX rlimits: {exc}\n")
 
     try:
         run_kwargs: Dict[str, Any] = {

@@ -4,9 +4,13 @@ Cross-verifies claims, numerical statistics, dates, and entity statements
 against raw source context (UDM document chunks, live web sources, or SQL data tables).
 """
 
+import json
+import logging
 import re
 from typing import Dict, Any, List, Optional
 from axomai.core.llm import llm_brain
+
+logger = logging.getLogger(__name__)
 
 class HallucinationDetector:
     """Verifies that generated responses are strictly anchored in source evidence."""
@@ -90,6 +94,7 @@ class HallucinationDetector:
 
         # 2. Fast Semantic Consistency Check via LLM Brain if context exists
         semantic_score = 95.0
+        semantic_check_status = "NO_CONTEXT_RULE_ONLY"
         if llm_brain.is_available and context_str and len(context_str.strip()) > 50:
             try:
                 system_prompt = "You are Z Sentinel Quality & Hallucination Auditor. Your task is to verify that the generated answer is strictly grounded in the provided source context. Output valid JSON only."
@@ -104,13 +109,26 @@ class HallucinationDetector:
                     clean_json = clean_json.split("```json")[1].split("```")[0].strip()
                 elif "```" in clean_json:
                     clean_json = clean_json.split("```")[1].split("```")[0].strip()
-                import json
                 parsed = json.loads(clean_json)
-                semantic_score = float(parsed.get("grounding_score", 95.0))
+                semantic_score = float(parsed.get("grounding_score", 50.0))
+                semantic_check_status = "LLM_VERIFIED"
                 if parsed.get("hallucination_found", False):
                     hallucinated_claims.append(parsed.get("reason", "Semantic divergence from source evidence"))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Z Sentinel LLM semantic grounding check failed: %s", exc)
+                semantic_check_status = "LLM_ERROR_FALLBACK"
+                answer_tokens = [t for t in re.findall(r"[a-z0-9]{3,}", answer.lower())]
+                if answer_tokens:
+                    overlap = sum(1 for t in answer_tokens if t in context_lower) / len(answer_tokens)
+                    semantic_score = round(min(79.0, max(20.0, overlap * 100.0)), 1)
+                else:
+                    semantic_score = 50.0
+        elif context_lower:
+            semantic_check_status = "LEXICAL_GROUNDING"
+            answer_tokens = [t for t in re.findall(r"[a-z0-9]{3,}", answer.lower())]
+            if answer_tokens:
+                overlap = sum(1 for t in answer_tokens if t in context_lower) / len(answer_tokens)
+                semantic_score = round(min(95.0, max(25.0, overlap * 100.0)), 1)
 
         total_claims_count = len(claims) if claims else 1
         verified_ratio = len(verified_claims) / total_claims_count if claims else 1.0
@@ -124,6 +142,7 @@ class HallucinationDetector:
             "is_grounded": is_grounded,
             "verified_claims": verified_claims,
             "hallucinated_claims": hallucinated_claims,
+            "semantic_check_status": semantic_check_status,
             "verdict": "VERIFIED_HIGH_CONFIDENCE" if is_grounded else "HALLUCINATION_DETECTED"
         }
 

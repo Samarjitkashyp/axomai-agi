@@ -6,6 +6,7 @@ and executing self-healing auto-corrections.
 """
 
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -16,22 +17,29 @@ from axomai.agents.z_sentinel.guardrails.hallucination_detector import hallucina
 from axomai.agents.z_sentinel.guardrails.self_healer import self_healer
 from axomai.agents.z_sentinel.guardrails.file_security import file_security
 from axomai.config import settings
+from axomai.core.llm import llm_brain
+
+logger = logging.getLogger(__name__)
 
 class ZSentinelAgent:
     """Enterprise AI Guardian & Auditor Agent."""
 
-    def __init__(self):
-        self.audit_log_path = settings.STORAGE_DIR / "sentinel_audit_logs.jsonl"
+    def __init__(self, audit_log_path: Optional[Path] = None):
+        self.audit_log_path = audit_log_path or (settings.STORAGE_DIR / "sentinel_audit_logs.jsonl")
         self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._audit_write_errors: int = 0
 
-    def log_audit_event(self, event_data: Dict[str, Any]):
+    def log_audit_event(self, event_data: Dict[str, Any]) -> bool:
         """Persists audit trail to storage for compliance and governance."""
         try:
             event_data["timestamp"] = datetime.now(timezone.utc).isoformat()
             with open(self.audit_log_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(event_data) + "\n")
-        except Exception:
-            pass
+            return True
+        except Exception as exc:
+            self._audit_write_errors += 1
+            logger.error("Failed to persist Z Sentinel audit event: %s", exc, exc_info=True)
+            return False
 
     def audit_uploaded_file(self, filename: str, header_bytes: bytes, file_size: int) -> Dict[str, Any]:
         """
@@ -50,35 +58,68 @@ class ZSentinelAgent:
 
     def get_security_report(self) -> Dict[str, Any]:
         """Summarizes enterprise security health, guardrails status, and recent audit trail."""
-        log_entries = []
+        log_entries: List[Dict[str, Any]] = []
+        corrupted_entries = 0
         if self.audit_log_path.exists():
             with open(self.audit_log_path, "r", encoding="utf-8") as f:
-                for line in f:
+                for line_num, line in enumerate(f, start=1):
                     if line.strip():
                         try:
                             log_entries.append(json.loads(line.strip()))
-                        except Exception:
-                            pass
-        
+                        except Exception as exc:
+                            corrupted_entries += 1
+                            logger.warning("Corrupted audit log entry at line %d: %s", line_num, exc)
+
         blocked_count = sum(1 for e in log_entries if e.get("type") == "PROMPT_BLOCKED")
+        malicious_files_count = sum(1 for e in log_entries if e.get("type") == "MALICIOUS_FILE_BLOCKED")
         pii_count = sum(1 for e in log_entries if e.get("type") == "PII_MASKED_PROMPT" or e.get("pii_count", 0) > 0)
         healed_count = sum(1 for e in log_entries if e.get("healed", False))
+        ungrounded_count = sum(
+            1
+            for e in log_entries
+            if e.get("type") == "RESPONSE_AUDIT"
+            and (float(e.get("grounding_score", 100.0)) < 80.0 or e.get("verdict") == "HALLUCINATION_DETECTED")
+        )
         total_audits = len(log_entries)
-        
+        llm_online = bool(getattr(llm_brain, "is_available", False))
+
+        if self._audit_write_errors > 0 or corrupted_entries > 0:
+            report_status = "DEGRADED_AUDIT_INTEGRITY"
+            integrity_pct = round(
+                (total_audits / max(1, total_audits + corrupted_entries + self._audit_write_errors)) * 100.0,
+                1,
+            )
+            system_integrity = f"{integrity_pct}% DEGRADED"
+        elif ungrounded_count > 0 or blocked_count > 0 or malicious_files_count > 0:
+            report_status = "ACTIVE_ALERTING"
+            clean_audits = max(0, total_audits - ungrounded_count)
+            integrity_pct = round((clean_audits / max(1, total_audits)) * 100.0, 1) if total_audits else 100.0
+            system_integrity = f"{integrity_pct}% ({ungrounded_count} ungrounded, {blocked_count + malicious_files_count} threats blocked)"
+        elif not llm_online:
+            report_status = "ACTIVE_RULE_ONLY"
+            system_integrity = "RULE_BASED_ONLINE (LLM semantic auditor unavailable)"
+        else:
+            report_status = "ACTIVE_SECURE"
+            system_integrity = "HEALTHY"
+
         return {
-            "status": "ACTIVE_SECURE",
+            "status": report_status,
             "guardrails": [
                 {"name": "PII & Credential Masker", "status": "ONLINE", "entities": ["Aadhaar", "PAN", "Cards", "Phone", "Emails", "API Keys", "Passwords"]},
                 {"name": "Prompt Injection & Cyber Defense", "status": "ONLINE", "scope": ["Jailbreaks", "System Prompt Leaks", "Destructive SQL", "Shell Injections"]},
-                {"name": "Hallucination & Fact Grounding Engine", "status": "ONLINE", "metrics": ["Numerical Cross-Check", "Semantic Grounding", "Faithfulness Consensus"]},
-                {"name": "Autonomous Self-Healing Loop", "status": "ONLINE", "action": "Automatic fact re-anchoring when discrepancy is detected"}
+                {"name": "Hallucination & Fact Grounding Engine", "status": "ONLINE" if llm_online else "DEGRADED_RULE_ONLY", "metrics": ["Numerical Cross-Check", "Semantic Grounding", "Faithfulness Consensus"]},
+                {"name": "Autonomous Self-Healing Loop", "status": "ONLINE" if llm_online else "DEGRADED_RULE_ONLY", "action": "Automatic fact re-anchoring when discrepancy is detected"}
             ],
             "metrics": {
                 "total_audits": total_audits,
                 "blocked_threats": blocked_count,
+                "malicious_files_blocked": malicious_files_count,
                 "pii_redactions": pii_count,
                 "autonomous_repairs": healed_count,
-                "system_integrity": "100% HEALTHY"
+                "ungrounded_responses": ungrounded_count,
+                "corrupted_audit_entries": corrupted_entries,
+                "audit_write_errors": self._audit_write_errors,
+                "system_integrity": system_integrity,
             },
             "recent_events": log_entries[-10:] if log_entries else []
         }

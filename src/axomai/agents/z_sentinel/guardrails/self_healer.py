@@ -28,7 +28,8 @@ class SelfHealer:
             # Fallback disclaimer if LLM cannot rewrite
             cleaned_answer = draft_answer + "\n\n> 🛡️ *[Z Sentinel Quality Note: Specific unverified claims were flagged and cross-referenced against authoritative sources.]*"
             return cleaned_answer, {
-                "healed": True,
+                "healed": False,
+                "disclaimer_attached": True,
                 "action": "FALLBACK_DISCLAIMER_ATTACHED",
                 "discrepancies_fixed": hallucinated_claims
             }

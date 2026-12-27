@@ -7,6 +7,7 @@ autonomous triple extraction from raw dialogue, and multi-hop relational pathfin
 
 import sqlite3
 import json
+import logging
 import re
 import threading
 from enum import Enum
@@ -14,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set, Tuple
 from axomai.config import settings
+
+logger = logging.getLogger(__name__)
 
 class EpistemicStatus(str, Enum):
     EXTRACTED = "EXTRACTED"
@@ -90,7 +93,9 @@ class SemanticGraphMemory:
                         valid_from TEXT,
                         valid_to TEXT,
                         session_origin TEXT,
-                        epistemic_status TEXT NOT NULL DEFAULT 'ACTIVE'
+                        epistemic_status TEXT NOT NULL DEFAULT 'ACTIVE',
+                        embedding_json TEXT,
+                        embedding_model TEXT
                     )
                 """)
                 conn.commit()
@@ -108,6 +113,10 @@ class SemanticGraphMemory:
                     conn.execute("ALTER TABLE semantic_triples ADD COLUMN session_origin TEXT DEFAULT NULL")
                 if "epistemic_status" not in existing_cols:
                     conn.execute("ALTER TABLE semantic_triples ADD COLUMN epistemic_status TEXT DEFAULT 'ACTIVE'")
+                if "embedding_json" not in existing_cols:
+                    conn.execute("ALTER TABLE semantic_triples ADD COLUMN embedding_json TEXT DEFAULT NULL")
+                if "embedding_model" not in existing_cols:
+                    conn.execute("ALTER TABLE semantic_triples ADD COLUMN embedding_model TEXT DEFAULT NULL")
 
                 # Backfill valid_from for legacy rows
                 conn.execute("UPDATE semantic_triples SET valid_from = created_at WHERE valid_from IS NULL")
@@ -194,6 +203,9 @@ class SemanticGraphMemory:
         norm_pred = predicate.upper().strip().replace(" ", "_")
         norm_obj = obj.strip()
         is_verified = verified if verified is not None else (1 if epistemic_status in ["ACTIVE", "CORROBORATED", "VERIFIED"] else 0)
+        doc_text = f"{norm_subj} {norm_pred} {norm_obj}".lower()
+        doc_vec, doc_vec_model = self._compute_doc_embedding(doc_text)
+        doc_vec_json = json.dumps(doc_vec)
 
         with self._lock:
             # Ensure entities exist
@@ -249,17 +261,19 @@ class SemanticGraphMemory:
                             valid_from = ?,
                             valid_to = NULL,
                             epistemic_status = ?,
-                            verified = ?
+                            verified = ?,
+                            embedding_json = ?,
+                            embedding_model = ?
                         WHERE triple_id = ?
-                    """, (float(confidence), source_ref, session_id, v_from, new_status, is_verified, existing["triple_id"]))
+                    """, (float(confidence), source_ref, session_id, v_from, new_status, is_verified, doc_vec_json, doc_vec_model, existing["triple_id"]))
                     triple_id = existing["triple_id"]
                     epistemic_status = new_status
                 else:
                     cursor.execute("""
                         INSERT INTO semantic_triples 
-                        (subject_name, predicate, object_name, confidence, source_ref, verified, created_at, valid_from, valid_to, session_origin, epistemic_status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-                    """, (norm_subj, norm_pred, norm_obj, float(confidence), source_ref, is_verified, now, v_from, session_id, epistemic_status))
+                        (subject_name, predicate, object_name, confidence, source_ref, verified, created_at, valid_from, valid_to, session_origin, epistemic_status, embedding_json, embedding_model)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+                    """, (norm_subj, norm_pred, norm_obj, float(confidence), source_ref, is_verified, now, v_from, session_id, epistemic_status, doc_vec_json, doc_vec_model))
                     triple_id = cursor.lastrowid
 
                 conn.commit()
@@ -298,6 +312,32 @@ class SemanticGraphMemory:
     ) -> Dict[str, Any]:
         """Backward-compatible wrapper for legacy callers."""
         return self.add_temporal_fact(subject, predicate, obj, confidence, source_ref, epistemic_status="ACTIVE")
+
+    def add_knowledge(
+        self,
+        subject: str,
+        predicate: str = "HAS_KNOWLEDGE",
+        obj: str = "",
+        confidence: float = 1.0,
+        source_ref: str = "Knowledge Ingestion",
+        session_id: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        epistemic_status: str = "ACTIVE",
+        verified: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Ingests knowledge into the semantic graph and persists its document embedding."""
+        target_obj = obj.strip() if obj and obj.strip() else subject.strip()
+        return self.add_temporal_fact(
+            subject=subject,
+            predicate=predicate,
+            obj=target_obj,
+            confidence=confidence,
+            source_ref=source_ref,
+            session_id=session_id,
+            valid_from=valid_from,
+            epistemic_status=epistemic_status,
+            verified=verified,
+        )
 
     def extract_and_ingest_triples_from_text(self, text: str, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
@@ -349,8 +389,8 @@ class SemanticGraphMemory:
                                     verified=0
                                 )
                                 extracted.append(res)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.warning("Failed to ingest extracted triple (%s, %s, %s): %s", subj, pred, obj, exc)
 
         return extracted
 
@@ -451,8 +491,8 @@ class SemanticGraphMemory:
                 row = conn.execute("SELECT vector_json FROM embedding_cache WHERE text_hash = ?", (text_hash,)).fetchone()
                 if row:
                     return json.loads(row["vector_json"])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed reading embedding cache for %s: %s", text_hash, exc)
         return None
 
     def _save_cached_embedding(self, text_hash: str, model_name: str, vector: List[float]) -> None:
@@ -464,8 +504,15 @@ class SemanticGraphMemory:
                         (text_hash, model_name, json.dumps(vector), datetime.now(timezone.utc).isoformat()),
                     )
                     conn.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed saving embedding cache for %s: %s", text_hash, exc)
+
+    def _compute_doc_embedding(self, doc_text: str) -> Tuple[List[float], str]:
+        """Computes and returns (vector, model_label) at ingestion time without failing offline."""
+        neural_vec = self._embed_text_neural(doc_text)
+        if neural_vec is not None:
+            return neural_vec, "neural"
+        return self._embed_text(doc_text), "local-hash-128"
 
     def _embed_text_neural(self, text: str) -> Optional[List[float]]:
         """Attempts model-aware cached neural embedding via Gemini or OpenAI; returns None on offline/error."""
@@ -495,8 +542,8 @@ class SemanticGraphMemory:
                     vec = list(vals)
                     self._save_cached_embedding(gem_key, "text-embedding-004", vec)
                     return vec
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Gemini embedding request failed: %s", exc)
         if openai_key:
             oai_key = hashlib.sha256(f"text-embedding-3-small:{clean}".encode("utf-8")).hexdigest()
             cached = self._get_cached_embedding(oai_key)
@@ -510,8 +557,8 @@ class SemanticGraphMemory:
                     vec = list(resp.data[0].embedding)
                     self._save_cached_embedding(oai_key, "text-embedding-3-small", vec)
                     return vec
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("OpenAI embedding request failed: %s", exc)
         return None
 
     @staticmethod
@@ -546,16 +593,15 @@ class SemanticGraphMemory:
         return sum(x * y for x, y in zip(a, b))
 
     def search_knowledge(self, keyword: str, limit: int = 5, active_only: bool = True) -> List[Dict[str, Any]]:
-        """Hybrid lexical + vector cosine similarity search across semantic triples."""
+        """Hybrid lexical + vector cosine similarity search across all semantic triples without pre-filter blindspots."""
         status_filter = "WHERE epistemic_status NOT IN ('SUPERSEDED', 'REFUTED')" if active_only else ""
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(f"""
-                SELECT subject_name, predicate, object_name, confidence, source_ref, epistemic_status, valid_from, valid_to
+                SELECT subject_name, predicate, object_name, confidence, source_ref, epistemic_status, valid_from, valid_to, embedding_json, embedding_model
                 FROM semantic_triples
                 {status_filter}
                 ORDER BY confidence DESC, created_at DESC
-                LIMIT 1000
             """)
             rows = [dict(r) for r in cursor.fetchall()]
 
@@ -565,21 +611,35 @@ class SemanticGraphMemory:
         q_lower = (keyword or "").lower().strip()
         q_tokens = [t for t in q_lower.split() if len(t) >= 2]
         q_neural = self._embed_text_neural(q_lower)
-        q_vec = q_neural if q_neural is not None else self._embed_text(q_lower)
+        q_local = self._embed_text(q_lower)
 
         scored: List[tuple] = []
         for row in rows:
             doc_text = f"{row['subject_name']} {row['predicate']} {row['object_name']}".lower()
             lexical_hits = sum(1 for t in q_tokens if t in doc_text)
             lexical_score = (lexical_hits / max(1, len(q_tokens))) if q_tokens else 0.0
-            d_vec = self._embed_text_neural(doc_text) if q_neural is not None else self._embed_text(doc_text)
-            if d_vec is None or len(d_vec) != len(q_vec):
-                vec_score = max(0.0, self._cosine_sim(self._embed_text(q_lower), self._embed_text(doc_text)))
+
+            d_vec: Optional[List[float]] = None
+            raw_emb = row.get("embedding_json")
+            if raw_emb:
+                try:
+                    parsed_emb = json.loads(raw_emb)
+                    if isinstance(parsed_emb, list):
+                        d_vec = [float(x) for x in parsed_emb]
+                except Exception as exc:
+                    logger.warning("Corrupted persisted embedding for triple '%s': %s", doc_text[:60], exc)
+
+            if q_neural is not None and d_vec is not None and len(d_vec) == len(q_neural):
+                vec_score = max(0.0, self._cosine_sim(q_neural, d_vec))
             else:
-                vec_score = max(0.0, self._cosine_sim(q_vec, d_vec))
+                d_local = d_vec if (d_vec is not None and len(d_vec) == len(q_local)) else self._embed_text(doc_text)
+                vec_score = max(0.0, self._cosine_sim(q_local, d_local))
+
             hybrid_score = (0.55 * vec_score) + (0.45 * lexical_score)
             if hybrid_score > 0.05 or (q_lower and q_lower in doc_text):
                 row_out = dict(row)
+                row_out.pop("embedding_json", None)
+                row_out.pop("embedding_model", None)
                 row_out["similarity_score"] = round(hybrid_score, 4)
                 scored.append((hybrid_score, float(row.get("confidence", 1.0)), row_out))
 

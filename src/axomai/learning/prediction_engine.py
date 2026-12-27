@@ -234,4 +234,39 @@ class PredictionEngine:
             "persistence_status": "DURABLE_ALL_HISTORY_LOADED"
         }
 
+    def get_calibrated_confidence(self, domain: str, raw_confidence: float) -> float:
+        """Adjusts raw confidence using empirical domain calibration (actual hit-rate vs mean predicted confidence)."""
+        raw = max(0.05, min(0.99, float(raw_confidence)))
+        domain_eval = [
+            p for p in self.all_predictions.values()
+            if p.domain == domain and p.status in ("CONFIRMED", "REFUTED")
+        ]
+        if len(domain_eval) < 3:
+            return round(raw, 4)
+        mean_pred = sum(p.confidence for p in domain_eval) / len(domain_eval)
+        actual_rate = sum(1.0 if p.status == "CONFIRMED" else 0.0 for p in domain_eval) / len(domain_eval)
+        ratio = actual_rate / max(0.1, mean_pred)
+        calibrated = max(0.05, min(0.99, raw * ratio))
+        return round(calibrated, 4)
+
+    def get_calibration_report(self) -> Dict[str, Any]:
+        """Returns domain-level empirical calibration and overall Brier score."""
+        perf = self.get_empirical_performance()
+        by_domain: Dict[str, List[FalsifiablePrediction]] = {}
+        for p in self.all_predictions.values():
+            if p.status in ("CONFIRMED", "REFUTED"):
+                by_domain.setdefault(p.domain, []).append(p)
+        domains: Dict[str, Dict[str, Any]] = {}
+        for dom, preds in by_domain.items():
+            mean_c = sum(p.confidence for p in preds) / len(preds)
+            acc = sum(1.0 if p.status == "CONFIRMED" else 0.0 for p in preds) / len(preds)
+            domains[dom] = {
+                "count": len(preds),
+                "mean_confidence": round(mean_c, 4),
+                "empirical_accuracy": round(acc, 4),
+                "calibration_error": round(abs(mean_c - acc), 4),
+            }
+        perf["domain_calibration"] = domains
+        return perf
+
 prediction_engine = PredictionEngine()

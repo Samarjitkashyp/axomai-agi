@@ -1330,6 +1330,19 @@ async def get_cognitive_state():
     """Returns complete state across Self-Model, World-Model, Beliefs, and Capabilities."""
     return cognitive_core.get_cognitive_status()
 
+
+@router.get("/cognition/agi-telemetry", dependencies=[Depends(_require_api_key)])
+async def get_agi_telemetry():
+    """Returns live calibration, SFT/DPO trajectory flywheel, and mission budget governance telemetry."""
+    from axomai.learning.prediction_engine import prediction_engine
+    from axomai.learning.trajectory_collector import trajectory_collector
+
+    return {
+        "calibration": prediction_engine.get_calibration_report(),
+        "trajectory_flywheel": trajectory_collector.get_stats(),
+        "budget_governance": sovereign_governor.check_mission_budget(),
+    }
+
 @router.post("/cognition/deliberate", dependencies=[Depends(_require_api_key)])
 async def trigger_cognitive_deliberation():
     """Executes a full cognitive deliberation cycle: observe -> model -> deliberate goals."""

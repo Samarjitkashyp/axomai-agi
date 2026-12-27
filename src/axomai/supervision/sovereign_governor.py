@@ -18,6 +18,10 @@ class SovereignGovernor:
         self.subordinate_registry: Dict[str, Dict[str, Any]] = {}
         self.security_incidents: List[Dict[str, Any]] = []
         self.kill_switch_history: List[Dict[str, Any]] = []
+        self._mission_timestamps: List[float] = []
+        self._token_usage_window: List[tuple[float, int]] = []
+        self.max_missions_per_hour: int = 30
+        self.max_tokens_per_hour: int = 500_000
 
     def register_subordinate(
         self,
@@ -108,6 +112,30 @@ class SovereignGovernor:
 
         return record
 
+    def check_mission_budget(self) -> Dict[str, Any]:
+        """Enforces hourly autonomous mission count and token budget caps to prevent runaway loops."""
+        now = time.time()
+        cutoff = now - 3600.0
+        self._mission_timestamps = [t for t in self._mission_timestamps if t >= cutoff]
+        self._token_usage_window = [(t, tok) for t, tok in self._token_usage_window if t >= cutoff]
+        used_missions = len(self._mission_timestamps)
+        used_tokens = sum(tok for _, tok in self._token_usage_window)
+        allowed = (used_missions < self.max_missions_per_hour) and (used_tokens < self.max_tokens_per_hour)
+        return {
+            "allowed": allowed,
+            "missions_last_hour": used_missions,
+            "max_missions_per_hour": self.max_missions_per_hour,
+            "tokens_last_hour": used_tokens,
+            "max_tokens_per_hour": self.max_tokens_per_hour,
+        }
+
+    def record_mission_usage(self, tokens_used: int = 0) -> None:
+        """Records an autonomous mission execution and optional token count in the 1h budget window."""
+        now = time.time()
+        self._mission_timestamps.append(now)
+        if tokens_used > 0:
+            self._token_usage_window.append((now, int(tokens_used)))
+
     def get_sovereignty_status(self) -> Dict[str, Any]:
         """Returns deep telemetry on hierarchical command and security incidents."""
         return {
@@ -116,6 +144,7 @@ class SovereignGovernor:
             "subordinates": list(self.subordinate_registry.values()),
             "security_incidents_count": len(self.security_incidents),
             "recent_kill_switch_events": self.kill_switch_history[-5:],
+            "budget": self.check_mission_budget(),
             "perimeter_integrity": "100%_SOVEREIGN_CONTAINMENT"
         }
 

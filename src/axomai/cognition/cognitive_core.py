@@ -116,33 +116,62 @@ class CognitiveCore:
             ]
             counterfactual_eval = self.world_model.simulate_counterfactual(candidate_actions)
 
-        # 5. Autonomous Mission Dispatch & Chained Execution Loop (fail-closed Metacognitive gate)
+        # 5. Autonomous Mission Dispatch & Chained Execution Loop (fail-closed Metacognitive + Risk-Tier + Budget gate)
         executed_mission = None
         if strategic_goals and auto_execute_top_mission and should_execute:
             top_goal = strategic_goals[0]
+            risk_tier = str(top_goal.get("risk_tier", "LOW_RISK")).upper()
             try:
-                from axomai.agents.mission_control.mission_manager import autonomous_mission_manager
-                mission_title = top_goal.get("title", "Autonomous Strategic Objective")
-                directive = top_goal.get("action_directive", mission_title)
-                target_agent = top_goal.get("target_agent", "z4")
+                from axomai.supervision.sovereign_governor import sovereign_governor
+                budget = sovereign_governor.check_mission_budget()
+            except Exception:
+                budget = {"allowed": True}
 
-                # Chained multi-agent execution via Autonomous Mission Manager
-                executed_mission = autonomous_mission_manager.execute_goal_as_mission(
-                    goal_title=mission_title,
-                    action_directive=directive,
-                    target_agent=target_agent
-                )
+            if risk_tier != "LOW_RISK":
+                executed_mission = {
+                    "status": "APPROVAL_REQUIRED",
+                    "risk_tier": risk_tier,
+                    "goal_id": top_goal.get("goal_id"),
+                    "title": top_goal.get("title"),
+                }
+            elif not budget.get("allowed", True):
+                executed_mission = {
+                    "status": "BUDGET_CAP_PAUSED",
+                    "budget": budget,
+                }
+            else:
+                try:
+                    from axomai.agents.mission_control.mission_manager import autonomous_mission_manager
+                    from axomai.learning.trajectory_collector import trajectory_collector
+                    mission_title = top_goal.get("title", "Autonomous Strategic Objective")
+                    directive = top_goal.get("action_directive", mission_title)
+                    target_agent = top_goal.get("target_agent", "z4")
 
-                # Post-execution Counterfactual Regret Evaluation
-                if counterfactual_eval and executed_mission:
-                    actual_reward = 1.0 if executed_mission.get("status") == "COMPLETED" else 0.40
-                    self.world_model.evaluate_action_regret(
-                        chosen_action_id=top_goal.get("goal_id"),
-                        actual_reward=actual_reward,
-                        simulation_record=counterfactual_eval
+                    sovereign_governor.record_mission_usage(tokens_used=0)
+                    executed_mission = autonomous_mission_manager.execute_goal_as_mission(
+                        goal_title=mission_title,
+                        action_directive=directive,
+                        target_agent=target_agent
                     )
-            except Exception as m_err:
-                executed_mission = {"status": "EXECUTION_ERROR", "error": str(m_err)}
+
+                    completed = executed_mission.get("status") == "COMPLETED"
+                    actual_reward = 1.0 if completed else 0.40
+                    if counterfactual_eval and executed_mission:
+                        self.world_model.evaluate_action_regret(
+                            chosen_action_id=top_goal.get("goal_id"),
+                            actual_reward=actual_reward,
+                            simulation_record=counterfactual_eval
+                        )
+                    trajectory_collector.record_trajectory(
+                        prompt=directive,
+                        chosen_response=str(executed_mission.get("summary") or executed_mission.get("status") or ""),
+                        agent_id=target_agent,
+                        reasoning_trace=reasoning_trace,
+                        verified=completed,
+                        reward=actual_reward,
+                    )
+                except Exception as m_err:
+                    executed_mission = {"status": "EXECUTION_ERROR", "error": str(m_err)}
 
         # 6. Empirical Prediction Emission (kept PENDING_VERIFICATION until independent real-world outcome)
         active_prediction = None

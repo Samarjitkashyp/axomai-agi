@@ -184,12 +184,8 @@
       </div>
     </div>
 
-    <!-- Right: API Key, Ops Hub & Clean New Chat Action -->
+    <!-- Right: Ops Hub & Clean New Chat Action -->
     <div class="flex items-center gap-2">
-      <button id="api-key-status-btn" onclick="openApiKeyModal()" class="px-3 py-1.5 rounded-lg border border-amber-500/40 hover:border-amber-400 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-medium text-amber-300 transition-colors flex items-center gap-1.5" title="Configure AXOMAI_API_KEY">
-        <i data-lucide="key-round" class="w-3.5 h-3.5 text-amber-400"></i>
-        <span id="api-key-status-label">API Key</span>
-      </button>
       <button onclick="toggleOpsHub(true)" class="px-3.5 py-1.5 rounded-lg border border-sky-500/40 hover:border-sky-400 bg-sky-500/10 hover:bg-sky-500/20 text-xs font-medium text-sky-300 transition-colors flex items-center gap-1.5" title="Open Command & Operations Hub">
         <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-sky-400"></i>
         <span>Ops Hub</span>
@@ -263,106 +259,8 @@
 
   </main>
 
-  <!-- API KEY UNLOCK MODAL -->
-  <div id="api-key-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="w-full max-w-md rounded-2xl border border-slate-700/80 bg-slate-900/95 p-5 shadow-2xl">
-      <div class="flex items-center justify-between mb-3">
-        <div class="flex items-center gap-2">
-          <i data-lucide="key-round" class="w-4 h-4 text-sky-400"></i>
-          <h3 class="text-sm font-semibold text-white">AxomAI API Key Authentication</h3>
-        </div>
-        <button onclick="closeApiKeyModal()" class="text-slate-400 hover:text-white text-xs">Close</button>
-      </div>
-      <p class="text-xs text-slate-400 mb-3">
-        Enter your <code class="text-sky-300">AXOMAI_API_KEY</code> once to unlock all endpoints in this browser.
-      </p>
-      <input id="api-key-input" type="password" placeholder="Paste AXOMAI_API_KEY..." class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-sky-500 mb-2" />
-      <p id="api-key-modal-msg" class="text-[11px] text-amber-300 min-h-[16px] mb-3"></p>
-      <div class="flex items-center justify-end gap-2">
-        <button onclick="clearApiKey()" class="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:bg-slate-800">Clear</button>
-        <button onclick="saveApiKey()" class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white">Save &amp; Unlock</button>
-      </div>
-    </div>
-  </div>
-
   <!-- JAVASCRIPT APPLICATION LOGIC & CINEMATIC 3D GLOBE -->
   <script>
-    // Global API Key Fetch Interceptor (attaches X-API-Key to all /api/* requests)
-    const AXOMAI_KEY_STORAGE = 'axomai_api_key';
-    const _nativeFetch = window.fetch.bind(window);
-    window.fetch = async function(input, init = {}) {
-      const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-      const isApiCall = url.startsWith('/api/') || url.includes('/api/');
-      if (isApiCall) {
-        const savedKey = (localStorage.getItem(AXOMAI_KEY_STORAGE) || '').trim();
-        const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers ? input.headers : undefined));
-        if (savedKey && !headers.has('X-API-Key') && !headers.has('Authorization')) {
-          headers.set('X-API-Key', savedKey);
-        }
-        init = Object.assign({}, init, { headers });
-      }
-      const resp = await _nativeFetch(input, init);
-      if (isApiCall && resp.status === 401 && typeof openApiKeyModal === 'function') {
-        openApiKeyModal('Invalid or missing API key. Please enter AXOMAI_API_KEY.');
-      }
-      return resp;
-    };
-
-    function updateApiKeyBadge() {
-      const btn = document.getElementById('api-key-status-btn');
-      const lbl = document.getElementById('api-key-status-label');
-      if (!btn || !lbl) return;
-      const hasKey = !!(localStorage.getItem(AXOMAI_KEY_STORAGE) || '').trim();
-      lbl.textContent = hasKey ? 'Unlocked' : 'API Key';
-      btn.className = hasKey
-        ? 'px-3 py-1.5 rounded-lg border border-emerald-500/40 hover:border-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-300 transition-colors flex items-center gap-1.5'
-        : 'px-3 py-1.5 rounded-lg border border-amber-500/40 hover:border-amber-400 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-medium text-amber-300 transition-colors flex items-center gap-1.5';
-    }
-
-    function openApiKeyModal(message = '') {
-      const modal = document.getElementById('api-key-modal');
-      const input = document.getElementById('api-key-input');
-      const msg = document.getElementById('api-key-modal-msg');
-      if (!modal) return;
-      if (input) input.value = localStorage.getItem(AXOMAI_KEY_STORAGE) || '';
-      if (msg) msg.textContent = message || '';
-      modal.classList.remove('hidden');
-      if (input) input.focus();
-    }
-
-    function closeApiKeyModal() {
-      const modal = document.getElementById('api-key-modal');
-      if (modal) modal.classList.add('hidden');
-    }
-
-    async function saveApiKey() {
-      const input = document.getElementById('api-key-input');
-      const msg = document.getElementById('api-key-modal-msg');
-      const val = (input ? input.value : '').trim();
-      if (!val) {
-        if (msg) msg.textContent = 'Please paste a non-empty API key.';
-        return;
-      }
-      localStorage.setItem(AXOMAI_KEY_STORAGE, val);
-      try {
-        const res = await _nativeFetch('/api/documents', { headers: { 'X-API-Key': val } });
-        if (res.status === 401) {
-          localStorage.removeItem(AXOMAI_KEY_STORAGE);
-          updateApiKeyBadge();
-          if (msg) msg.textContent = 'Key rejected (401 Unauthorized). Check AXOMAI_API_KEY.';
-          return;
-        }
-      } catch (_) {}
-      updateApiKeyBadge();
-      closeApiKeyModal();
-    }
-
-    function clearApiKey() {
-      localStorage.removeItem(AXOMAI_KEY_STORAGE);
-      updateApiKeyBadge();
-      closeApiKeyModal();
-    }
-
     // State
     function generateSessionId() {
       return 'sess-' + Math.random().toString(36).substring(2, 9);
@@ -374,7 +272,6 @@
     // Initialize UI and 3D Globe
     window.addEventListener('DOMContentLoaded', () => {
       lucide.createIcons();
-      updateApiKeyBadge();
       initCinematicGlobe();
     });
 

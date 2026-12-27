@@ -10,6 +10,7 @@ Orchestrates:
 """
 
 import os
+import logging
 import uuid
 import json
 from pathlib import Path
@@ -19,6 +20,8 @@ from datetime import datetime
 import pandas as pd
 import numpy as np
 from rich.console import Console
+
+logger = logging.getLogger(__name__)
 
 from axomai.db.session import SyncSessionLocal
 from axomai.db.models import Document, AgentSession, AgentTaskLog
@@ -383,7 +386,7 @@ class Z3EchoAgent:
                 )
                 db.add(task_log)
                 db.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to persist Z3 Echo task log for session %s: %s", session_id, exc)
 
 z3_echo_agent = Z3EchoAgent()

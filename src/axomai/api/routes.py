@@ -14,7 +14,7 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Q
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import desc
+from sqlalchemy import desc, text
 
 from axomai.config import settings
 from axomai.db.session import get_db, sync_engine
@@ -681,76 +681,126 @@ def plan_mission_endpoint(req: MissionPlanRequest):
 def get_system_health(db: Session = Depends(get_db)):
     """
     Autonomous Watchdog & System Health Monitor.
-    Returns PostgreSQL health, SQLite enterprise warehouse stats, DuckDB sandbox status,
-    active reasoning model, disk storage metrics, and data integrity health score.
+    Returns live PostgreSQL connectivity, SQLite enterprise warehouse stats,
+    LLM provider readiness, real per-agent readiness/quarantine status,
+    disk storage metrics, and data integrity health score.
     """
+    pg_connected = False
+    pg_error: Optional[str] = None
     try:
+        db.execute(text("SELECT 1"))
         doc_count = db.query(Document).count()
         chunk_count = db.query(DocumentChunk).count()
         log_count = db.query(AgentTaskLog).count()
-    except Exception:
+        pg_connected = True
+    except Exception as exc:
+        logger.warning("System health PostgreSQL check failed: %s", exc)
+        pg_error = str(exc)
         doc_count, chunk_count, log_count = 0, 0, 0
 
-    db_health = db_connector.get_database_health()
-    
+    try:
+        db_health = db_connector.get_database_health()
+    except Exception as exc:
+        logger.warning("System health SQLite warehouse check failed: %s", exc)
+        db_health = {"status": "ERROR", "error": str(exc)}
+
     upload_files = list(UPLOAD_DIR.glob("*"))
     upload_size_mb = round(sum(f.stat().st_size for f in upload_files if f.is_file()) / (1024 * 1024), 2)
     gen_files = list(GENERATED_DIR.glob("*"))
     gen_size_mb = round(sum(f.stat().st_size for f in gen_files if f.is_file()) / (1024 * 1024), 2)
 
     watchdog_tel = agent_watchdog.get_telemetry()
-    quarantined = len(watchdog_tel.get("quarantined_agents", []))
-    computed_health = round(max(0.0, 100.0 - quarantined * 15.0), 1)
+    quarantined_agents = set(watchdog_tel.get("quarantined_agents", []))
+    quarantined = len(quarantined_agents)
+
+    llm_available = bool(llm_brain.is_available)
+    openai_ready = llm_brain.openai_client is not None
+    gemini_ready = llm_brain.gemini_client is not None
+
+    agent_specs = [
+        ("auto", "Master Orchestrator", "Autonomous Multi-Agent Routing", master_orchestrator is not None),
+        ("z1", "Z1 Alpha", "Files & Vision Intelligence", getattr(master_orchestrator, "z1", None) is not None),
+        ("z2", "Z2 Bravo", "Autonomous Deep Web & Market Research", getattr(master_orchestrator, "z2", None) is not None),
+        ("z3", "Z3 Echo", "Enterprise SQL & Predictive Analytics", getattr(master_orchestrator, "z3", None) is not None),
+        ("z4", "Z4 Nexus", "Autonomous Software Engineering", getattr(master_orchestrator, "z4", None) is not None),
+        ("z5", "Z5 Chronos", "Cron Scheduler & Morning Briefings", getattr(master_orchestrator, "z5", None) is not None),
+        ("z6", "Z6 Hermes", "Meeting Intelligence & Voice", getattr(master_orchestrator, "z6", None) is not None),
+        ("z7", "Z7 Visionary", "Pan-India Pitch Decks & DPR Studio", getattr(master_orchestrator, "z7", None) is not None),
+        ("z8", "Z8 Apex", "Contract & Legal Compliance", getattr(master_orchestrator, "z8", None) is not None),
+        ("z9", "Z9 Cortex", "Episodic Memory & Contradiction Graph", getattr(master_orchestrator, "z9", None) is not None),
+        ("z10", "Z10 Matrix", "Multimodal Logistics & Supply Chain", getattr(master_orchestrator, "z10", None) is not None),
+        ("z11", "Z11 Pragati", "Public Policy & Statutory Incentives", getattr(master_orchestrator, "z11", None) is not None),
+        ("z12", "Z12 Athena", "HR Workforce & Payroll", getattr(master_orchestrator, "z12", None) is not None),
+        ("z13", "Z13 Quantum", "Commodity Pricing & Mandi", getattr(master_orchestrator, "z13", None) is not None),
+        ("z14", "Z14 Horizon", "Cross-Border FX, Customs & CBAM", getattr(master_orchestrator, "z14", None) is not None),
+        ("z15", "Z15 Sovereign", "Cyber Defense & CTI", getattr(master_orchestrator, "z15", None) is not None),
+        ("z16", "Z16 Omni", "Geospatial & Satellite Vision", getattr(master_orchestrator, "z16", None) is not None),
+        ("z17", "Z17 Apex-Global", "PE/M&A Valuation & SEC Filings", getattr(master_orchestrator, "z17", None) is not None),
+        ("z18", "Z18 Vanguard", "SEO, AEO & GEO Auditor", getattr(master_orchestrator, "z18", None) is not None),
+        ("y1", "Y1 Annapurna", "Agri-Science & Soil Chemistry", getattr(master_orchestrator, "y1", None) is not None),
+        ("y2", "Y2 Urja", "Green Energy & Carbon PPA", getattr(master_orchestrator, "y2", None) is not None),
+        ("y3", "Y3 Sanjeevani", "Epidemiology & Pharma Cold-Chain", getattr(master_orchestrator, "y3", None) is not None),
+        ("y4", "Y4 Vishwakarma", "EPC EVM & Zone-V Infra", getattr(master_orchestrator, "y4", None) is not None),
+        ("y5", "Y5 Chanakya", "Geopolitics & Sanctions OSINT", getattr(master_orchestrator, "y5", None) is not None),
+        ("sentinel", "Z Sentinel", "Security, PII & Fact Grounding", z_sentinel_agent is not None),
+        ("mission", "Mission Control", "Multi-Milestone Autonomous Execution", hasattr(master_orchestrator, "stream_execution")),
+        ("cross_swarm", "Cross-Swarm Loop", "Cascading Multi-Agent Event Loop", hasattr(master_orchestrator, "stream_execution")),
+        ("swarm", "Tri-Agent Swarm Symphony", "Cross-Domain Collaborative Synthesis", hasattr(master_orchestrator, "stream_execution")),
+    ]
+
+    active_agents: List[Dict[str, Any]] = []
+    for agent_id, agent_name, agent_type, is_initialized in agent_specs:
+        if agent_id in quarantined_agents or agent_name in quarantined_agents:
+            agent_status = "QUARANTINED"
+        elif not is_initialized:
+            agent_status = "OFFLINE"
+        elif not llm_available:
+            agent_status = "DEGRADED"
+        else:
+            agent_status = "ONLINE"
+        active_agents.append({
+            "id": agent_id,
+            "name": agent_name,
+            "status": agent_status,
+            "type": agent_type,
+        })
+
+    health_penalty = quarantined * 15.0 + (0.0 if pg_connected else 30.0) + (0.0 if llm_available else 10.0)
+    computed_health = round(max(0.0, 100.0 - health_penalty), 1)
+    overall_operational = pg_connected and quarantined == 0 and llm_available
+
+    pg_payload: Dict[str, Any] = {
+        "status": "CONNECTED" if pg_connected else "DISCONNECTED",
+        "documents": doc_count,
+        "chunks": chunk_count,
+        "logs": log_count,
+    }
+    if pg_error:
+        pg_payload["error"] = pg_error
 
     return {
-        "status": "OPERATIONAL" if quarantined == 0 else "DEGRADED",
+        "status": "OPERATIONAL" if overall_operational else "DEGRADED",
         "watchdog_health_score": computed_health,
         "active_model": llm_brain.model_name,
-        "active_agents": [
-            {"id": "auto", "name": "Master Orchestrator", "status": "ONLINE", "type": "Autonomous Multi-Agent Routing"},
-            {"id": "z1", "name": "Z1 Alpha", "status": "ONLINE", "type": "Files & Vision Intelligence"},
-            {"id": "z2", "name": "Z2 Bravo", "status": "ONLINE", "type": "Autonomous Deep Web & Market Research"},
-            {"id": "z3", "name": "Z3 Echo", "status": "ONLINE", "type": "Enterprise SQL & Predictive Analytics"},
-            {"id": "z4", "name": "Z4 Nexus", "status": "ONLINE", "type": "Autonomous Software Engineering"},
-            {"id": "z5", "name": "Z5 Chronos", "status": "ONLINE", "type": "Cron Scheduler & Morning Briefings"},
-            {"id": "z6", "name": "Z6 Hermes", "status": "ONLINE", "type": "Meeting Intelligence & Voice"},
-            {"id": "z7", "name": "Z7 Visionary", "status": "ONLINE", "type": "Pan-India Pitch Decks & DPR Studio"},
-            {"id": "z8", "name": "Z8 Apex", "status": "ONLINE", "type": "Contract & Legal Compliance"},
-            {"id": "z9", "name": "Z9 Cortex", "status": "ONLINE", "type": "Episodic Memory & Contradiction Graph"},
-            {"id": "z10", "name": "Z10 Matrix", "status": "ONLINE", "type": "Multimodal Logistics & Supply Chain"},
-            {"id": "z11", "name": "Z11 Pragati", "status": "ONLINE", "type": "Public Policy & Statutory Incentives"},
-            {"id": "z12", "name": "Z12 Athena", "status": "ONLINE", "type": "HR Workforce & Payroll"},
-            {"id": "z13", "name": "Z13 Quantum", "status": "ONLINE", "type": "Commodity Pricing & Mandi"},
-            {"id": "z14", "name": "Z14 Horizon", "status": "ONLINE", "type": "Cross-Border FX, Customs & CBAM"},
-            {"id": "z15", "name": "Z15 Sovereign", "status": "ONLINE", "type": "Cyber Defense & CTI"},
-            {"id": "z16", "name": "Z16 Omni", "status": "ONLINE", "type": "Geospatial & Satellite Vision"},
-            {"id": "z17", "name": "Z17 Apex-Global", "status": "ONLINE", "type": "PE/M&A Valuation & SEC Filings"},
-            {"id": "z18", "name": "Z18 Vanguard", "status": "ONLINE", "type": "SEO, AEO & GEO Auditor"},
-            {"id": "y1", "name": "Y1 Annapurna", "status": "ONLINE", "type": "Agri-Science & Soil Chemistry"},
-            {"id": "y2", "name": "Y2 Urja", "status": "ONLINE", "type": "Green Energy & Carbon PPA"},
-            {"id": "y3", "name": "Y3 Sanjeevani", "status": "ONLINE", "type": "Epidemiology & Pharma Cold-Chain"},
-            {"id": "y4", "name": "Y4 Vishwakarma", "status": "ONLINE", "type": "EPC EVM & Zone-V Infra"},
-            {"id": "y5", "name": "Y5 Chanakya", "status": "ONLINE", "type": "Geopolitics & Sanctions OSINT"},
-            {"id": "sentinel", "name": "Z Sentinel", "status": "ONLINE", "type": "Security, PII & Fact Grounding"},
-            {"id": "mission", "name": "Mission Control", "status": "ONLINE", "type": "Multi-Milestone Autonomous Execution"},
-            {"id": "cross_swarm", "name": "Cross-Swarm Loop", "status": "ONLINE", "type": "Cascading Multi-Agent Event Loop"},
-            {"id": "swarm", "name": "Tri-Agent Swarm Symphony", "status": "ONLINE", "type": "Cross-Domain Collaborative Synthesis"}
-        ],
-        "database": {
-            "postgresql": {
-                "status": "CONNECTED",
-                "documents": doc_count,
-                "chunks": chunk_count,
-                "logs": log_count
+        "llm_readiness": {
+            "available": llm_available,
+            "active_model": llm_brain.model_name,
+            "providers": {
+                "openai": openai_ready,
+                "gemini": gemini_ready,
             },
-            "sqlite_warehouse": db_health
+        },
+        "active_agents": active_agents,
+        "database": {
+            "postgresql": pg_payload,
+            "sqlite_warehouse": db_health,
         },
         "storage": {
             "uploads_count": len(upload_files),
             "uploads_size_mb": upload_size_mb,
             "generated_reports_count": len(gen_files),
-            "generated_size_mb": gen_size_mb
-        }
+            "generated_size_mb": gen_size_mb,
+        },
     }
 
 @router.post("/audit/{document_id}", dependencies=[Depends(_require_api_key)])

@@ -23,6 +23,7 @@ class TaskScheduler:
         self._stop_event = threading.Event()
         self._daemon_thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
+        self._active_runs: Dict[str, str] = {}
         self._executor: Optional[Callable[[Dict[str, Any]], str]] = None
         if not self.jobs_file.exists():
             self._init_default_jobs()
@@ -74,8 +75,8 @@ class TaskScheduler:
             if self.jobs_file.exists():
                 with open(self.jobs_file, "r", encoding="utf-8") as f:
                     return json.load(f)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load Chronos jobs from %s: %s", self.jobs_file, exc)
         return []
 
     def _save_jobs(self, jobs: List[Dict[str, Any]]) -> None:
@@ -215,43 +216,88 @@ class TaskScheduler:
             job["execution_mode"] = "SCHEDULE_UPDATED"
         return job
 
+    @staticmethod
+    def _is_claim_stale(job: Dict[str, Any], now: datetime, ttl_seconds: int = 3600) -> bool:
+        """Returns True if a persisted RUNNING claim is older than ttl_seconds."""
+        claimed_at_str = job.get("claimed_at")
+        if not claimed_at_str:
+            return False
+        try:
+            claimed_dt = datetime.fromisoformat(claimed_at_str)
+            if claimed_dt.tzinfo is None:
+                claimed_dt = claimed_dt.replace(tzinfo=timezone.utc)
+            return (now - claimed_dt).total_seconds() > ttl_seconds
+        except ValueError:
+            return False
+
+    def _claim_job_locked(self, job: Dict[str, Any], now: datetime) -> Optional[str]:
+        """Atomically claims a job under self._lock; returns run_id or None if already running."""
+        job_id = job["job_id"]
+        if job_id in self._active_runs:
+            return None
+        if job.get("status") == "RUNNING" and not self._is_claim_stale(job, now):
+            return None
+        run_id = uuid.uuid4().hex
+        self._active_runs[job_id] = run_id
+        job["status"] = "RUNNING"
+        job["active_run_id"] = run_id
+        job["claimed_at"] = now.isoformat()
+        return run_id
+
+    def _release_claim_locked(self, job_id: str, run_id: str) -> None:
+        """Releases an in-memory run claim if it still belongs to run_id."""
+        if self._active_runs.get(job_id) == run_id:
+            self._active_runs.pop(job_id, None)
+
     def trigger_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         target_job: Optional[Dict[str, Any]] = None
-        with self._lock:
-            jobs = self._load_jobs()
-            for j in jobs:
-                if j["job_id"] == job_id:
-                    target_job = dict(j)
-                    break
-        if target_job is None:
-            return None
-
-        target_job = self._execute_job_action(target_job)
+        run_id: Optional[str] = None
         now = datetime.now(timezone.utc)
         with self._lock:
             jobs = self._load_jobs()
             for j in jobs:
                 if j["job_id"] == job_id:
-                    exec_mode = target_job.get("execution_mode", "SCHEDULE_UPDATED")
-                    j["last_run"] = now.isoformat()
-                    j["next_run"] = self._compute_next_run(j.get("cron_expression", "0 9 * * *"), now).isoformat()
-                    if exec_mode == "ORCHESTRATOR_ERROR":
-                        j["status"] = "FAILED"
-                    elif exec_mode == "SCHEDULE_UPDATED":
-                        j["status"] = "SCHEDULE_UPDATED"
-                    else:
-                        j["status"] = "COMPLETED_SUCCESSFULLY"
-                    j["execution_mode"] = exec_mode
-                    if "last_result_preview" in target_job:
-                        j["last_result_preview"] = target_job["last_result_preview"]
+                    run_id = self._claim_job_locked(j, now)
+                    if run_id is None:
+                        return {**j, "skipped_duplicate": True}
                     self._save_jobs(jobs)
-                    return dict(j)
+                    target_job = dict(j)
+                    break
+        if target_job is None or run_id is None:
+            return None
+
+        try:
+            target_job = self._execute_job_action(target_job)
+        finally:
+            finish_now = datetime.now(timezone.utc)
+            with self._lock:
+                self._release_claim_locked(job_id, run_id)
+                jobs = self._load_jobs()
+                for j in jobs:
+                    if j["job_id"] == job_id and j.get("active_run_id") == run_id:
+                        exec_mode = target_job.get("execution_mode", "SCHEDULE_UPDATED")
+                        j["last_run"] = finish_now.isoformat()
+                        j["next_run"] = self._compute_next_run(j.get("cron_expression") or "0 9 * * *", finish_now).isoformat()
+                        if exec_mode == "ORCHESTRATOR_ERROR":
+                            j["status"] = "FAILED"
+                        elif exec_mode == "SCHEDULE_UPDATED":
+                            j["status"] = "SCHEDULE_UPDATED"
+                        else:
+                            j["status"] = "COMPLETED_SUCCESSFULLY"
+                        j["execution_mode"] = exec_mode
+                        j.pop("active_run_id", None)
+                        j.pop("claimed_at", None)
+                        if "last_result_preview" in target_job:
+                            j["last_result_preview"] = target_job["last_result_preview"]
+                        self._save_jobs(jobs)
+                        return dict(j)
         return None
 
     def run_due_jobs(self) -> List[Dict[str, Any]]:
-        """Checks active jobs whose next_run <= now, executes them, and updates schedules."""
+        """Checks active jobs whose next_run <= now, claims them atomically, executes them, and updates schedules."""
         now = datetime.now(timezone.utc)
         due_jobs: List[Dict[str, Any]] = []
+        claimed_runs: Dict[str, str] = {}
         with self._lock:
             jobs = self._load_jobs()
             for j in jobs:
@@ -267,29 +313,44 @@ class TaskScheduler:
                 except ValueError:
                     continue
                 if next_run_dt <= now:
-                    due_jobs.append(dict(j))
+                    run_id = self._claim_job_locked(j, now)
+                    if run_id is not None:
+                        claimed_runs[j["job_id"]] = run_id
+                        due_jobs.append(dict(j))
+            if due_jobs:
+                self._save_jobs(jobs)
 
         if not due_jobs:
             return []
 
         executed: List[Dict[str, Any]] = []
-        for dj in due_jobs:
-            executed.append(self._execute_job_action(dj))
-
-        exec_map = {d["job_id"]: d for d in executed}
-        with self._lock:
-            jobs = self._load_jobs()
-            for j in jobs:
-                if j["job_id"] in exec_map:
-                    res = exec_map[j["job_id"]]
-                    exec_mode = res.get("execution_mode", "SCHEDULE_UPDATED")
-                    j["last_run"] = now.isoformat()
-                    j["next_run"] = self._compute_next_run(j.get("cron_expression", ""), now).isoformat()
-                    j["status"] = "ERROR" if exec_mode == "ORCHESTRATOR_ERROR" else "ACTIVE"
-                    j["execution_mode"] = exec_mode
-                    if "last_result_preview" in res:
-                        j["last_result_preview"] = res["last_result_preview"]
-            self._save_jobs(jobs)
+        try:
+            for dj in due_jobs:
+                executed.append(self._execute_job_action(dj))
+        finally:
+            finish_now = datetime.now(timezone.utc)
+            exec_map = {d["job_id"]: d for d in executed}
+            with self._lock:
+                for jid, rid in claimed_runs.items():
+                    self._release_claim_locked(jid, rid)
+                jobs = self._load_jobs()
+                for j in jobs:
+                    jid = j["job_id"]
+                    if jid in claimed_runs and j.get("active_run_id") == claimed_runs[jid]:
+                        res = exec_map.get(jid)
+                        if res is not None:
+                            exec_mode = res.get("execution_mode", "SCHEDULE_UPDATED")
+                            j["last_run"] = finish_now.isoformat()
+                            j["next_run"] = self._compute_next_run(j.get("cron_expression") or "0 9 * * *", finish_now).isoformat()
+                            j["status"] = "ERROR" if exec_mode == "ORCHESTRATOR_ERROR" else "ACTIVE"
+                            j["execution_mode"] = exec_mode
+                            if "last_result_preview" in res:
+                                j["last_result_preview"] = res["last_result_preview"]
+                        else:
+                            j["status"] = "ERROR"
+                        j.pop("active_run_id", None)
+                        j.pop("claimed_at", None)
+                self._save_jobs(jobs)
 
         logger.info("Chronos daemon triggered %d due job(s).", len(executed))
         return executed

@@ -19,10 +19,13 @@ Bleeding-edge autonomous coding engine featuring:
 16. Self-Evolving Dynamic Tool Forge
 """
 
+import logging
 import re
 import json
 from typing import Dict, Any, Generator, Optional
 from axomai.core.llm import llm_brain
+
+logger = logging.getLogger(__name__)
 from axomai.agents.z4_nexus.tools.code_sandbox import code_sandbox
 from axomai.agents.z4_nexus.tools.bug_fixer import bug_fixer
 from axomai.agents.z4_nexus.tools.api_connector import api_connector
@@ -492,8 +495,8 @@ class Z4NexusAgent:
                 with open(mod_path, "w", encoding="utf-8") as f:
                     f.write(s_res.get("modified_code", extracted_code))
                 download_link = f"/api/download/generated/{mod_filename}"
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to write modified code artifact: %s", exc)
 
             # Update document in vault and database so next queries build on the modified version
             if uploaded_file_ctx and uploaded_file_ctx.get("file_path"):
@@ -520,8 +523,8 @@ class Z4NexusAgent:
                             )
                             db.add(new_chunk)
                             db.commit()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed to update vault document with modified code: %s", exc)
 
             yield {
                 "type": "meta",

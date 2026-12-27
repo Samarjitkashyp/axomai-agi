@@ -7,11 +7,14 @@ a collaborative Tri-Agent Swarm Symphony without requiring manual switching.
 """
 
 import json
+import logging
 import uuid
 import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Generator
 from rich.console import Console
+
+logger = logging.getLogger(__name__)
 
 from axomai.core.llm import llm_brain
 from axomai.agents.z1_alpha.agent import Z1AlphaAgent
@@ -787,8 +790,8 @@ class MasterOrchestrator:
                             }
                             if ext in code_exts or any(fn.startswith(k) for k in ["dockerfile", "makefile"]):
                                 is_code_file = True
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to inspect document %s for code routing: %s", doc_id, exc)
 
         # If user has an active source code file uploaded, default all actions on it to Z4 Nexus
         if is_code_file:
@@ -1088,8 +1091,8 @@ class MasterOrchestrator:
                                 content=sanitized_ans,
                                 agent_name=agent_id
                             )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning("Auto-ingest turn failed for session %s: %s", session_id, exc)
 
                     yield {
                         "type": "done",

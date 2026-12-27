@@ -4,12 +4,15 @@ Specializes in contract risk auditing, clause redlining,
 and statutory compliance verification (Indian DPDP Act, GDPR, IT Act).
 """
 
+import logging
 import re
 from typing import Dict, Any, Generator, Optional
 from axomai.core.llm import llm_brain
 from axomai.core.retriever import retriever
 from axomai.agents.z8_apex.tools.contract_auditor import contract_auditor
 from axomai.agents.z8_apex.tools.compliance_checker import compliance_checker
+
+logger = logging.getLogger(__name__)
 
 def normalize_markdown(text: str) -> str:
     """Ensures headings, tables, and lists always have clean double newlines."""
@@ -47,8 +50,8 @@ class Z8ApexAgent:
                 chunks = retriever.retrieve(document_id=str(doc_id).strip(), query=query)
                 if chunks:
                     doc_context = "\n\n".join(c["content"] for c in chunks if c.get("content"))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to retrieve document %s for Z8 Apex: %s", doc_id, exc)
 
         analysis_input = f"{query}\n\n{doc_context}" if doc_context else query
         audit_res = contract_auditor.audit_contract(analysis_input)

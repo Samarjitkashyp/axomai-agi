@@ -1,4 +1,5 @@
 import os
+import logging
 import json
 import uuid
 from typing import Dict, Any, Optional, List, Generator
@@ -19,6 +20,7 @@ from axomai.agents.z1_alpha.tools.pdf_generator import pdf_generator_engine
 from axomai.agents.z1_alpha.tools.docx_generator import docx_generator_engine
 
 console = Console()
+logger = logging.getLogger(__name__)
 
 class Z1AlphaAgent:
     """
@@ -836,8 +838,8 @@ class Z1AlphaAgent:
                 )
                 db.add(task_log)
                 db.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to persist Z1 Alpha task log: %s", exc)
 
         yield {"type": "done", "answer": full_answer}
 
@@ -1099,7 +1101,7 @@ class Z1AlphaAgent:
                 )
                 db.add(task_log)
                 db.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to persist Z1 Alpha multi-doc task log: %s", exc)
 
         yield {"type": "done", "answer": full_answer}

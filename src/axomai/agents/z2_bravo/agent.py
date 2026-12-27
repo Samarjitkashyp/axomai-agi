@@ -6,6 +6,7 @@ cross-document gap analysis, and executive research dossier generation.
 """
 
 import os
+import logging
 import re
 import json
 import uuid
@@ -23,6 +24,8 @@ from axomai.db.models import Document, AgentSession, AgentTaskLog
 from axomai.core.llm import llm_brain
 from axomai.agents.z2_bravo.router import research_router, ResearchTaskType
 from axomai.agents.z2_bravo.tools.web_search import web_search_engine
+
+logger = logging.getLogger(__name__)
 from axomai.agents.z2_bravo.tools.web_scraper import web_scraper_engine
 from axomai.agents.z2_bravo.tools.dossier_generator import dossier_generator_engine
 from axomai.agents.z2_bravo.tools.multi_hop_engine import multi_hop_engine
@@ -114,8 +117,8 @@ class Z2BravoAgent:
                         snippets = [p.get("text", "")[:600] for p in pages[:4] if p.get("text")]
                         internal_doc_context = f"\n\n[INTERNAL DOCUMENT: {doc.filename} (Type: {doc.file_type})]:\n" + "\n---\n".join(snippets)
                         tools_used.append("z1_document_bridge")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to load Z1 document context for %s: %s", doc_id, exc)
 
         # 1.5. Check for Direct Autonomous Browser Navigation / RPA Request (Phase 4)
         url_match = re.search(r'https?://[^\s]+', topic)
@@ -208,8 +211,8 @@ class Z2BravoAgent:
                             gen_path = settings.STORAGE_DIR / "generated" / ai_pdf_res["saved_filename"]
                             if gen_path.exists():
                                 z1_alpha_agent.process_file(gen_path)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning("Failed to register AI PDF %s into Z1 vault: %s", ai_pdf_res.get("saved_filename"), exc)
                 except Exception as e:
                     logger.warning(f"Could not synthesize AI PDF: {e}")
 
@@ -380,8 +383,8 @@ class Z2BravoAgent:
                 if parsed_mat.get("headers") and parsed_mat.get("rows"):
                     market_matrix = parsed_mat
                     tools_used.append("market_matrix_extractor")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to load Z1 document context for %s: %s", doc_id, exc)
 
         # Phase 1: Multi-Hop Autonomous Recursive Search & Fact Verification
         yield {
@@ -539,8 +542,8 @@ class Z2BravoAgent:
                 )
                 db.add(task_log)
                 db.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to persist Z2 Bravo task log for session %s: %s", session_id, exc)
 
 
 z2_bravo_agent = Z2BravoAgent()

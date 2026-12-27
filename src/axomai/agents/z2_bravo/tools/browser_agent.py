@@ -5,6 +5,7 @@ link exploration, and portal crawling with zero-trust network safety.
 """
 
 import ipaddress
+import logging
 import re
 import socket
 import os
@@ -19,6 +20,8 @@ from bs4 import BeautifulSoup
 from axomai.config import settings
 from axomai.db.session import SyncSessionLocal
 from axomai.db.models import Document
+
+logger = logging.getLogger(__name__)
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -317,14 +320,14 @@ class AutonomousBrowserAgent:
                     # Try registering into PostgreSQL Document Vault
                     doc_id = None
                     try:
-                        from axomai.agents.z1_alpha.agent import z1_alpha_agent
+                        from axomai.agents.z1_alpha import z1_alpha_agent
                         udm = z1_alpha_agent.process_file(dest_path)
                         with SyncSessionLocal() as db:
                             doc_rec = db.query(Document).filter(Document.file_hash == udm.file.file_hash).first()
                             if doc_rec:
                                 doc_id = str(doc_rec.id)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed to register downloaded file %s into vault: %s", dest_path, exc)
 
                     # Extract Content or Run Vision OCR if scanned PDF
                     content_summary = ""
@@ -343,8 +346,8 @@ class AutonomousBrowserAgent:
                                     ocr_res = ve.analyze(pix.tobytes("png"), question="Extract and summarize what is written in this notice: issuing authority, work scope, deadlines, and requirements.")
                                     if ocr_res.get("success"):
                                         content_summary = ocr_res.get("analysis", "")[:2500]
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed to extract PDF summary from %s: %s", dest_path, exc)
 
                     return {
                         "filename": unique_filename,
@@ -357,8 +360,8 @@ class AutonomousBrowserAgent:
                         "vault_saved": True,
                         "content_summary": content_summary
                     }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to download document %s: %s", file_url, exc)
         return None
 
     def _fetch_and_parse(self, url: str) -> Dict[str, Any]:

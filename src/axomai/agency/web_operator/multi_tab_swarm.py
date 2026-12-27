@@ -76,8 +76,9 @@ class MultiTabSwarmCoordinator:
                 lesson_learned=f"Multi-tab session for '{mission_title}' consolidated across {len(results)} sources.",
                 metadata={"portals_count": len(results), "duration_ms": duration_ms}
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("MultiTabSwarm failed to record episode: %s", exc)
 
         record = {
             "mission_title": mission_title,

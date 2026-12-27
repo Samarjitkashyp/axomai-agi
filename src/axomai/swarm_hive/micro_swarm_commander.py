@@ -77,8 +77,9 @@ class MicroSwarmCommander:
                 lesson_learned=f"Aggregated finding for '{mission_title}': Mean score {avg_score}. All slices verified.",
                 metadata={"campaign_id": campaign_id, "slices_processed": total_slices, "mean_score": avg_score}
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("MicroSwarmCommander failed to record episode: %s", exc)
 
         # 5. Purge all micro-clones from memory immediately
         clone_ids = [c.clone_id for c in spawned_clones]

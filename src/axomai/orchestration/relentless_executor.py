@@ -107,8 +107,9 @@ class RelentlessExecutor:
                 ),
                 metadata={"total_attempts": len(trace), "total_duration_sec": total_duration_sec}
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("RelentlessExecutor failed to record episode: %s", exc)
 
         record = {
             "mission_goal": mission_goal,
@@ -165,8 +166,9 @@ class RelentlessExecutor:
                         "finding": ans.strip()[:400],
                         "metrics": {"llm_backed": True, "latency_optimal": True},
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("RelentlessExecutor LLM dispatch failed: %s", exc)
 
             return {
                 "status": "SUCCESS",

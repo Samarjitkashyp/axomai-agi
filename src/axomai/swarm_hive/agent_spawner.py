@@ -169,8 +169,9 @@ class AgentSpawner:
                         metadata={"domain": sub.domain_focus, "score": findings.get("score", 90.0)}
                     )
                     preserved_count += 1
-                except Exception:
-                    pass
+                except Exception as exc:
+                    import logging
+                    logging.getLogger(__name__).warning("AgentSpawner failed to record episode for %s: %s", cid, exc)
 
             if cid in self.active_clones:
                 del self.active_clones[cid]

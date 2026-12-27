@@ -545,21 +545,29 @@ class SemanticGraphMemory:
             return None
 
         if gemini_key:
-            gem_key = hashlib.sha256(f"text-embedding-004:{clean}".encode("utf-8")).hexdigest()
-            cached = self._get_cached_embedding(gem_key)
-            if cached is not None:
-                return cached
-            try:
-                from google import genai
-                client = genai.Client(api_key=gemini_key)
-                resp = client.models.embed_content(model="text-embedding-004", contents=clean)
-                vals = resp.embeddings[0].values if getattr(resp, "embeddings", None) else None
-                if vals:
-                    vec = list(vals)
-                    self._save_cached_embedding(gem_key, "text-embedding-004", vec)
-                    return vec
-            except Exception as exc:
-                logger.warning("Gemini embedding request failed: %s", exc)
+            gem_model = os.getenv("AXOMAI_GEMINI_EMBED_MODEL", "gemini-embedding-001").strip() or "gemini-embedding-001"
+            disabled = getattr(self, "_disabled_embed_models", set())
+            if gem_model not in disabled:
+                gem_key = hashlib.sha256(f"{gem_model}:{clean}".encode("utf-8")).hexdigest()
+                cached = self._get_cached_embedding(gem_key)
+                if cached is not None:
+                    return cached
+                try:
+                    from google import genai
+                    client = genai.Client(api_key=gemini_key)
+                    resp = client.models.embed_content(model=gem_model, contents=clean)
+                    vals = resp.embeddings[0].values if getattr(resp, "embeddings", None) else None
+                    if vals:
+                        vec = list(vals)
+                        self._save_cached_embedding(gem_key, gem_model, vec)
+                        return vec
+                except Exception as exc:
+                    err_s = str(exc)
+                    if "404" in err_s or "NOT_FOUND" in err_s:
+                        if not hasattr(self, "_disabled_embed_models"):
+                            self._disabled_embed_models = set()
+                        self._disabled_embed_models.add(gem_model)
+                    logger.warning("Gemini embedding request failed (%s): %s", gem_model, exc)
         if openai_key:
             oai_key = hashlib.sha256(f"text-embedding-3-small:{clean}".encode("utf-8")).hexdigest()
             cached = self._get_cached_embedding(oai_key)

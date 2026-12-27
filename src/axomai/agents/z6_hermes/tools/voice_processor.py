@@ -76,6 +76,7 @@ class VoiceProcessor:
             or DEFAULT_BHASHINI_INFERENCE_URL
         )
         self.timeout_sec = timeout_sec
+        self._last_synth_details: Dict[str, Any] = {}
 
     @staticmethod
     def _get_bhashini_credentials() -> Tuple[str, str]:
@@ -396,7 +397,9 @@ class VoiceProcessor:
 
     def synthesize_audio_file(self, spoken_text: str, speech_lang: str) -> Optional[str]:
         """Synthesizes an audio file via Bhashini (as-IN/brx-IN when configured) or edge-tts fallback."""
-        return self._synthesize_with_details(spoken_text, speech_lang).get("filename")
+        details = self._synthesize_with_details(spoken_text, speech_lang)
+        self._last_synth_details = details
+        return details.get("filename")
 
     def prepare_speech_script(
         self,
@@ -419,17 +422,22 @@ class VoiceProcessor:
         ssml_script = f'<speak xml:lang="{speech_lang}"><prosody rate="medium">{escaped_ssml}</prosody></speak>'
 
         bhashini_configured = self.has_bhashini_credentials()
+        default_provider = "bhashini" if (speech_lang in self.BHASHINI_NATIVE_LANGS and bhashini_configured) else "edge-tts"
+        default_fallback = speech_lang in self.BHASHINI_NATIVE_LANGS and not bhashini_configured
+        default_reason = "BHASHINI_API_KEY or BHASHINI_USER_ID not configured" if default_fallback else None
+
         if synthesize_audio:
-            synth = self._synthesize_with_details(spoken_excerpt, speech_lang)
-            audio_filename = synth.get("filename")
-            tts_provider = synth.get("tts_provider")
-            fallback_used = bool(synth.get("fallback_used"))
-            fallback_reason = synth.get("fallback_reason")
+            self._last_synth_details = {}
+            audio_filename = self.synthesize_audio_file(spoken_excerpt, speech_lang)
+            synth = self._last_synth_details or {}
+            tts_provider = synth.get("tts_provider", default_provider if audio_filename else None)
+            fallback_used = bool(synth.get("fallback_used", default_fallback))
+            fallback_reason = synth.get("fallback_reason", default_reason)
         else:
             audio_filename = None
-            tts_provider = "bhashini" if (speech_lang in self.BHASHINI_NATIVE_LANGS and bhashini_configured) else "edge-tts"
-            fallback_used = speech_lang in self.BHASHINI_NATIVE_LANGS and not bhashini_configured
-            fallback_reason = "BHASHINI_API_KEY or BHASHINI_USER_ID not configured" if fallback_used else None
+            tts_provider = default_provider
+            fallback_used = default_fallback
+            fallback_reason = default_reason
 
         return {
             "speech_text": spoken_excerpt,

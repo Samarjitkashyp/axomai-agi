@@ -1,3 +1,4 @@
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -10,7 +11,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from axomai.config import settings
 from axomai.api.routes import router as api_router, cleanup_expired_or_session_documents
 from axomai.agents.z5_chronos.tools.task_scheduler import task_scheduler
-from axomai.db.session import sync_engine
+from axomai.db.session import sync_engine, async_engine
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -58,8 +61,8 @@ async def lifespan(app: FastAPI):
                 try:
                     from axomai.memory.subconscious_consolidation import subconscious_consolidation
                     subconscious_consolidation.run_consolidation_cycle(idle_mode=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Subconscious consolidation in ephemeral doc sweeper failed: %s", exc)
 
     sweeper_thread = threading.Thread(target=_ephemeral_doc_sweeper, name="ephemeral-doc-sweeper", daemon=True)
     sweeper_thread.start()
@@ -71,6 +74,7 @@ async def lifespan(app: FastAPI):
         task_scheduler.stop_background_daemon()
         task_scheduler.set_executor(None)
         sync_engine.dispose()
+        await async_engine.dispose()
 
 
 app = FastAPI(

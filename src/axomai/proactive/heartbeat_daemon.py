@@ -5,17 +5,22 @@ pulses the AGI brain without human intervention, scanning real-world environment
 shifts via PerceptionRadar, generating proactive goals, and streaming inner thoughts.
 """
 
+import logging
 import threading
 import time
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from axomai.proactive.goal_generator import goal_generator, GoalGenerator
 
+logger = logging.getLogger(__name__)
+
+
 class HeartbeatDaemon:
     """True non-blocking autonomous cognitive heartbeat daemon."""
 
     def __init__(self, goal_gen: Optional[GoalGenerator] = None):
         self.goal_gen = goal_gen or goal_generator
+        self._lock = threading.Lock()
         self.pulse_count: int = 0
         self.tick_interval: float = 60.0
         self._thread: Optional[threading.Thread] = None
@@ -69,13 +74,17 @@ class HeartbeatDaemon:
             try:
                 self.trigger_pulse()
             except Exception as e:
-                self.inner_monologue_stream.append(f"Heartbeat recovery warning: {str(e)}")
+                logger.warning("Heartbeat daemon pulse failed: %s", e)
+                with self._lock:
+                    self.inner_monologue_stream.append(f"Heartbeat recovery warning: {str(e)}")
 
     def trigger_pulse(self, custom_signals: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """
         Executes a single autonomous cognitive heartbeat cycle across Cognitive Core.
         """
-        self.pulse_count += 1
+        with self._lock:
+            self.pulse_count += 1
+            current_pulse = self.pulse_count
         now = datetime.now(timezone.utc).isoformat()
 
         # 1. Deliberate across Cognitive Core (Self-Model + World-Model + Strategic Goal Formation)
@@ -85,32 +94,30 @@ class HeartbeatDaemon:
             from axomai.cognition.cognitive_core import cognitive_core
             deliberation = cognitive_core.deliberate_and_act(custom_signals)
             proactive_goals = deliberation.get("strategic_goals", [])
-        except Exception:
+        except Exception as exc:
+            logger.warning("Cognitive core deliberation failed during pulse; falling back to goal_generator: %s", exc)
             proactive_goals = self.goal_gen.evaluate_signals_and_generate_goals(custom_signals)
 
         # 1b. Periodic Subconscious Sleep Memory Consolidation (Tier 5)
         consolidation_stat = None
-        if self.pulse_count % 3 == 0:
+        if current_pulse % 3 == 0:
             try:
                 from axomai.memory.subconscious_consolidation import subconscious_consolidation
                 consolidation_stat = subconscious_consolidation.run_consolidation_cycle(idle_mode=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Subconscious consolidation failed during heartbeat pulse: %s", exc)
 
         # 2. Generate cinematic inner monologue insight
         thoughts = [
-            f"Pulse #{self.pulse_count}: Scanned 22 autonomous agents, memory graph density nominal.",
-            f"Pulse #{self.pulse_count}: Deliberated {len(proactive_goals)} strategic goals via Cognitive Core.",
-            f"Pulse #{self.pulse_count}: World Model updated — temporal trendlines stable with zero drift anomalies.",
-            f"Pulse #{self.pulse_count}: All sovereign circuit breakers armed and operating at 100% integrity."
+            f"Pulse #{current_pulse}: Scanned 22 autonomous agents, memory graph density nominal.",
+            f"Pulse #{current_pulse}: Deliberated {len(proactive_goals)} strategic goals via Cognitive Core.",
+            f"Pulse #{current_pulse}: World Model updated — temporal trendlines stable with zero drift anomalies.",
+            f"Pulse #{current_pulse}: All sovereign circuit breakers armed and operating at 100% integrity."
         ]
-        chosen_thought = thoughts[(self.pulse_count - 1) % len(thoughts)]
-        self.inner_monologue_stream.append(chosen_thought)
-        if len(self.inner_monologue_stream) > 20:
-            self.inner_monologue_stream.pop(0)
+        chosen_thought = thoughts[(current_pulse - 1) % len(thoughts)]
 
         pulse_record = {
-            "pulse_index": self.pulse_count,
+            "pulse_index": current_pulse,
             "timestamp": now,
             "status": "COGNITIVE_PULSE_NOMINAL",
             "goals_generated_count": len(proactive_goals),
@@ -120,21 +127,26 @@ class HeartbeatDaemon:
             "system_health": "100%_OPERATIONAL",
             "daemon_active": self.is_running()
         }
-        self.pulse_history.append(pulse_record)
-        if len(self.pulse_history) > 25:
-            self.pulse_history.pop(0)
+        with self._lock:
+            self.inner_monologue_stream.append(chosen_thought)
+            if len(self.inner_monologue_stream) > 20:
+                self.inner_monologue_stream.pop(0)
+            self.pulse_history.append(pulse_record)
+            if len(self.pulse_history) > 25:
+                self.pulse_history.pop(0)
 
         return pulse_record
 
     def get_heartbeat_telemetry(self) -> Dict[str, Any]:
-        return {
-            "pulse_count": self.pulse_count,
-            "is_active": True,
-            "daemon_running": self.is_running(),
-            "tick_interval_seconds": self.tick_interval,
-            "recent_pulses": self.pulse_history[-3:],
-            "inner_monologue_stream": self.inner_monologue_stream[-5:],
-            "status": "HEARTBEAT_ACTIVE_BACKGROUND" if self.is_running() else "HEARTBEAT_STANDBY"
-        }
+        with self._lock:
+            return {
+                "pulse_count": self.pulse_count,
+                "is_active": True,
+                "daemon_running": self.is_running(),
+                "tick_interval_seconds": self.tick_interval,
+                "recent_pulses": self.pulse_history[-3:],
+                "inner_monologue_stream": self.inner_monologue_stream[-5:],
+                "status": "HEARTBEAT_ACTIVE_BACKGROUND" if self.is_running() else "HEARTBEAT_STANDBY"
+            }
 
 heartbeat_daemon = HeartbeatDaemon()

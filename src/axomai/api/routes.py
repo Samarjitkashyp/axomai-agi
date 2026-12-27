@@ -5,6 +5,7 @@ import logging
 import mimetypes
 import shutil
 import time
+import threading
 import uuid
 import json
 import urllib.parse
@@ -84,8 +85,12 @@ def cleanup_expired_or_session_documents(session_id: Optional[str] = None) -> in
                 if not expiries and meta.get("session_id") and meta.get("expires_at") is not None:
                     try:
                         expiries[str(meta["session_id"])] = float(meta["expires_at"])
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as exc:
+                        logger.warning(
+                            "Invalid session expiry metadata for document %s: %s",
+                            getattr(doc, "id", "unknown"),
+                            exc,
+                        )
 
                 if not expiries:
                     continue
@@ -172,6 +177,7 @@ def _require_admin_key(
 
 
 _PUBLIC_RATE_WINDOWS: Dict[str, List[float]] = {}
+_PUBLIC_RATE_LOCK = threading.Lock()
 _PUBLIC_RATE_LIMIT_MAX = int(os.getenv("AXOMAI_RATE_LIMIT_PER_MIN", "60"))
 
 
@@ -180,11 +186,15 @@ def _rate_limit_public(request: Request) -> None:
     client_ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
     now = time.time()
     cutoff = now - 60.0
-    history = [t for t in _PUBLIC_RATE_WINDOWS.get(client_ip, []) if t >= cutoff]
-    if len(history) >= _PUBLIC_RATE_LIMIT_MAX:
-        raise HTTPException(status_code=429, detail="Rate limit exceeded. Please wait a minute.")
-    history.append(now)
-    _PUBLIC_RATE_WINDOWS[client_ip] = history
+    with _PUBLIC_RATE_LOCK:
+        stale_ips = [ip for ip, timestamps in _PUBLIC_RATE_WINDOWS.items() if not timestamps or timestamps[-1] < cutoff]
+        for ip in stale_ips:
+            del _PUBLIC_RATE_WINDOWS[ip]
+        history = [t for t in _PUBLIC_RATE_WINDOWS.get(client_ip, []) if t >= cutoff]
+        if len(history) >= _PUBLIC_RATE_LIMIT_MAX:
+            raise HTTPException(status_code=429, detail="Rate limit exceeded. Please wait a minute.")
+        history.append(now)
+        _PUBLIC_RATE_WINDOWS[client_ip] = history
 
 
 def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
@@ -274,7 +284,7 @@ class ActionExecutionRequest(BaseModel):
     expected_sql_hash: Optional[str] = None
     approved_by: Optional[str] = None
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(_require_api_key)])
 def get_system_status(db: Session = Depends(get_db)):
     """Return health & database connectivity status"""
     try:
@@ -852,7 +862,12 @@ def get_system_health(db: Session = Depends(get_db)):
     gen_size_mb = round(sum(f.stat().st_size for f in gen_files if f.is_file()) / (1024 * 1024), 2)
 
     watchdog_tel = agent_watchdog.get_telemetry()
-    quarantined_agents = set(watchdog_tel.get("quarantined_agents", []))
+    cb_status = watchdog_tel.get("circuit_breaker_status", {}) if isinstance(watchdog_tel, dict) else {}
+    quarantined_agents = set(
+        (cb_status.get("active_quarantines") if isinstance(cb_status, dict) else None)
+        or (watchdog_tel.get("quarantined_agents") if isinstance(watchdog_tel, dict) else None)
+        or []
+    )
     quarantined = len(quarantined_agents)
 
     llm_available = bool(llm_brain.is_available)
@@ -1097,15 +1112,15 @@ def cleanup_all_session_data(
             if f.is_file():
                 try:
                     f.unlink()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed deleting orphaned upload file %s: %s", f, exc)
 
         for f in GENERATED_DIR.glob("*"):
             if f.is_file():
                 try:
                     f.unlink()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed deleting orphaned generated file %s: %s", f, exc)
 
         return {"success": True, "message": "All session documents and temporary files purged successfully."}
     except Exception as e:
@@ -1135,8 +1150,8 @@ def delete_document(
     if file_path.exists() and UPLOAD_DIR in file_path.parents:
         try:
             file_path.unlink()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed deleting file %s during delete_document: %s", file_path, exc)
 
     return {"success": True, "deleted_id": document_id}
 
@@ -1574,6 +1589,7 @@ def web_fill_and_submit_form(
     action_url: str,
     form_fields: Dict[str, Any],
     method: str = "POST",
+    approved: bool = False,
     _: None = Depends(_require_api_key),
 ):
     """Autonomously fills and submits form fields to a verified action endpoint."""
@@ -1581,7 +1597,8 @@ def web_fill_and_submit_form(
         target_url=target_url,
         action_url=action_url,
         form_fields=form_fields,
-        method=method
+        method=method,
+        approved=approved,
     )
 
 @router.post("/web-operator/download-document", dependencies=[Depends(_require_api_key)])
@@ -1648,7 +1665,7 @@ def web_multi_tab_scrape(
     )
 
 
-@router.get("/voice/audio/{filename}")
+@router.get("/voice/audio/{filename}", dependencies=[Depends(_require_api_key)])
 def get_hermes_voice_audio(filename: str):
     """Serves synthesized Z6 Hermes MP3 audio files with path-traversal protection."""
     safe_name = Path(filename).name
@@ -1656,7 +1673,7 @@ def get_hermes_voice_audio(filename: str):
         raise HTTPException(status_code=400, detail="Invalid audio filename")
     audio_path = (settings.STORAGE_DIR / "audio" / safe_name).resolve()
     audio_root = (settings.STORAGE_DIR / "audio").resolve()
-    if not str(audio_path).startswith(str(audio_root)) or not audio_path.exists():
+    if not audio_path.is_relative_to(audio_root) or not audio_path.exists():
         raise HTTPException(status_code=404, detail="Audio file not found")
     return FileResponse(path=str(audio_path), media_type="audio/mpeg", filename=safe_name)
 

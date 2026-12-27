@@ -17,9 +17,13 @@ from urllib.parse import urljoin, urlparse
 
 from axomai.config import settings
 from axomai.agency.web_operator.security_gate_protocol import security_gate_protocol
-from axomai.supervision.autonomy_governor import AutonomyGovernor, AutonomyTier
+from axomai.supervision.autonomy_governor import autonomy_governor, AutonomyTier
 
-_autonomy_governor = AutonomyGovernor()
+
+def _is_test_local_url(url: str) -> bool:
+    """Return True only when URL uses http/https and exact hostname 'test.local'."""
+    parsed = urlparse(url)
+    return parsed.scheme in ("http", "https") and parsed.hostname == "test.local"
 
 DOWNLOADS_DIR = settings.STORAGE_DIR / "downloads"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -91,7 +95,7 @@ class AutonomousBrowserNavigator:
         now = datetime.now(timezone.utc).isoformat()
 
         # Validate URL scheme
-        if url.startswith("http://test.local"):
+        if _is_test_local_url(url):
             return self._mock_navigation(url)
         if not url.startswith(("http://", "https://")):
             return {
@@ -187,7 +191,8 @@ class AutonomousBrowserNavigator:
         target_url: str,
         action_url: str,
         form_fields: Dict[str, Any],
-        method: str = "POST"
+        method: str = "POST",
+        approved: bool = False,
     ) -> Dict[str, Any]:
         """
         Autonomously populates and submits form fields to a verified action URL.
@@ -196,10 +201,10 @@ class AutonomousBrowserNavigator:
         now = datetime.now(timezone.utc).isoformat()
 
         # Autonomy Governor blast-radius check before form submission
-        gov_verdict = _autonomy_governor.evaluate_action(
+        gov_verdict = autonomy_governor.evaluate_action(
             action_name="submit_web_form",
             target_resource=action_url,
-            blast_radius="CONTAINED_LOCAL" if target_url.startswith("http://test.local") else "EXTERNAL_PORTAL",
+            blast_radius="CONTAINED_LOCAL" if _is_test_local_url(target_url) else "EXTERNAL_PORTAL",
             reversibility="ROLLBACK_SUPPORTED" if method.upper() == "GET" else "IRREVERSIBLE",
         )
         if gov_verdict["tier"] == AutonomyTier.BLOCKED_UNSAFE:
@@ -210,9 +215,17 @@ class AutonomousBrowserNavigator:
                 "reason": gov_verdict["reason"],
                 "timestamp": now,
             }
+        if gov_verdict["tier"] == AutonomyTier.HUMAN_CONSENT_REQUIRED and not approved:
+            return {
+                "target_url": target_url,
+                "action_url": action_url,
+                "status": "HUMAN_CONSENT_REQUIRED",
+                "reason": gov_verdict["reason"],
+                "timestamp": now,
+            }
 
         # Handle local test environments
-        if target_url.startswith("http://test.local"):
+        if _is_test_local_url(target_url):
             return {
                 "target_url": target_url,
                 "action_url": action_url,
@@ -316,7 +329,7 @@ class AutonomousBrowserNavigator:
                 "timestamp": now,
             }
 
-        if download_url.startswith("http://test.local"):
+        if _is_test_local_url(download_url):
             dest_path.write_text("Test local tariff / invoice report content", encoding="utf-8")
             return {
                 "download_url": download_url,

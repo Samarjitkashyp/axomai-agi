@@ -8,20 +8,26 @@ Observes the real local system, network telemetry, storage assets, and live exte
 Zero synthetic modulo-minute formulas; 100% empirical grounding.
 """
 
+import logging
 import os
 import psutil
 import socket
+import threading
 import time
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from axomai.config import settings
 
+logger = logging.getLogger(__name__)
+
+
 class PerceptionRadar:
     """Multi-domain real-world perception radar for autonomous AGI trigger detection."""
 
     def __init__(self, storage_dir: Optional[Path] = None):
         self.storage_dir = storage_dir or settings.STORAGE_DIR
+        self._lock = threading.Lock()
         self.last_observation: Dict[str, Any] = {}
         self.scan_count: int = 0
 
@@ -33,7 +39,8 @@ class PerceptionRadar:
             sock.close()
             latency_ms = round((time.time() - t0) * 1000, 2)
             return {"online": True, "latency_ms": latency_ms}
-        except Exception:
+        except Exception as exc:
+            logger.warning("Network telemetry probe failed: %s", exc)
             return {"online": False, "latency_ms": 0.0}
 
     def scan_environment(self) -> List[Dict[str, Any]]:
@@ -41,7 +48,9 @@ class PerceptionRadar:
         Scans system vitals, network reachability, storage assets, and live world indicators.
         Returns a list of high-significance empirical environmental signals.
         """
-        self.scan_count += 1
+        with self._lock:
+            self.scan_count += 1
+            current_scan = self.scan_count
         now = datetime.now(timezone.utc).isoformat()
         signals: List[Dict[str, Any]] = []
 
@@ -73,8 +82,8 @@ class PerceptionRadar:
                     "source": "psutil_disk",
                     "message": f"Disk utilization at {disk.percent}% with only {disk_free_gb} GB remaining. Ephemeral artifact purging required."
                 })
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Hardware telemetry scan failed: %s", exc)
 
         # 2. Real Network & Gateway Telemetry
         net_info = self.check_network_telemetry()
@@ -114,8 +123,8 @@ class PerceptionRadar:
                         "source": "filesystem_scanner",
                         "message": f"{len(recent_files)} newly modified data artifacts in storage require semantic indexing and ingestion."
                     })
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Workspace filesystem scan failed: %s", exc)
 
         # 4. Real External Market & Macro Event Sampling (Live RSS Radar)
         if net_info["online"]:
@@ -133,16 +142,17 @@ class PerceptionRadar:
                         "source": item.get("source", "Live RSS"),
                         "message": f"Live Dispatch [{item.get('source')}]: {item.get('title')}"
                     })
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("External RSS radar scan failed: %s", exc)
 
-        self.last_observation = {
-            "timestamp": now,
-            "scan_index": self.scan_count,
-            "signals_detected": len(signals),
-            "network_online": net_info["online"],
-            "network_latency_ms": net_info["latency_ms"]
-        }
+        with self._lock:
+            self.last_observation = {
+                "timestamp": now,
+                "scan_index": current_scan,
+                "signals_detected": len(signals),
+                "network_online": net_info["online"],
+                "network_latency_ms": net_info["latency_ms"]
+            }
 
         return signals
 

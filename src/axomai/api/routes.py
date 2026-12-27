@@ -1238,6 +1238,32 @@ def export_intelligence_report(req: ExportReportRequest):
             media_type="text/html",
             headers={"Content-Disposition": f"attachment; filename=Z1_Alpha_Report_{uuid.uuid4().hex[:6]}.html"}
         )
+    elif req.format == "pdf":
+        import io
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+        buf = io.BytesIO()
+        doc_pdf = SimpleDocTemplate(buf, pagesize=A4, title=req.document_title)
+        styles = getSampleStyleSheet()
+        story = [
+            Paragraph(f"<b>AxomAI — Intelligence Report</b>", styles["Title"]),
+            Paragraph(f"Target: {html.escape(req.document_title)} | {timestamp}", styles["Normal"]),
+            Spacer(1, 12),
+        ]
+        for m in req.messages:
+            role_lbl = "User Query" if m.get("role") == "user" else "AxomAI Grounded Intelligence"
+            body_html = html.escape(str(m.get("content", ""))).replace("\n", "<br/>")
+            story.append(Paragraph(f"<b>{role_lbl}</b>", styles["Heading3"]))
+            story.append(Paragraph(body_html, styles["Normal"]))
+            story.append(Spacer(1, 10))
+        doc_pdf.build(story)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f"attachment; filename=AxomAI_Report_{uuid.uuid4().hex[:6]}.pdf"},
+        )
     else:
         # Markdown
         md_text = f"# AxomAI AGI — Z1 Alpha Intelligence Report\n\n"

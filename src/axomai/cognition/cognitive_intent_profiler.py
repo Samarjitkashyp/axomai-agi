@@ -15,12 +15,13 @@ from typing import Dict, Any, List, Optional
 @dataclass
 class CognitiveProfile:
     query: str
-    language: str  # "hinglish" | "hindi" | "assamese_bengali" | "english"
+    language: str  # "hinglish" | "hindi" | "assamese_bengali" | "romanized_assamese" | "english"
     language_prompt_directive: str
     intent_archetype: str  # "ADVISORY_STRATEGY" | "IMPLEMENTATION_CODE" | "CONCEPTUAL_EXPLANATION" | "TASK_EXECUTION" | "GENERAL_CONVERSATION"
     target_role: str  # "Chief Technology Officer / Solution Strategist" | "Lead Software Engineer" | "Domain Mentor"
-    domain: str  # "ecommerce" | "fintech" | "healthcare" | "edtech" | "logistics" | "general_software" | "general"
+    domain: str  # "ecommerce" | "fintech" | "healthcare" | "edtech" | "logistics" | "assam_ne_strategic" | "general_software" | "general"
     domain_invariants: List[str] = field(default_factory=list)
+    domain_ontology_tags: List[str] = field(default_factory=list)
     prohibit_code_dump: bool = False
     requires_progressive_disclosure: bool = False
     consultation_roadmap: Optional[Dict[str, Any]] = None
@@ -44,6 +45,75 @@ class CognitiveIntentProfiler:
             "karo", "kijiye", "mat", "nahi", "nhi", "haan", "ha", "sirf", "bas",
             "likh", "likho", "likhkar", "de", "do",
             "aage", "pehle", "pehla", "dono", "sabse", "badlo", "hatao", "batao"
+        }
+
+        # Romanized Assamese (Axomiya in Latin script) indicators
+        self.romanized_assamese_keywords = {
+            "kheti", "mur", "mor", "karone", "batori", "guwahati", "assam", "axom",
+            "cha", "chah", "brahmaputra", "taka", "kiba", "kene", "kenekua",
+            "ase", "hoise", "koribo", "lage", "bhal", "tumi", "apuni", "moi",
+            "amar", "teok", "kot", "ketiya", "kiyo", "nohoi", "hoi", "diboloi",
+            "lobo", "jorhat", "dibrugarh", "silchar", "tezpur", "kaziranga",
+            "kamrup", "barak", "bortoman", "kotha", "manuh", "ghor", "pani"
+        }
+
+        # Assam & Northeast India Strategic Domain Ontology
+        self.assam_ne_ontology: Dict[str, Dict[str, Any]] = {
+            "GTAC_TEA_AUCTIONS": {
+                "keywords": [
+                    "gtac", "tea auction", "guwahati tea", "ctc tea", "orthodox tea",
+                    "cha", "chah", "tea garden", "tea estate", "upper assam",
+                    "dibrugarh tea", "jorhat tea", "tea board"
+                ],
+                "invariant": (
+                    "GTAC Tea Auctions: Guwahati Tea Auction Centre (GTAC) electronic auction lot grading, "
+                    "CTC vs Orthodox leaf/dust parity, Tea Board India minimum reserve price, and MRL/moisture compliance."
+                ),
+            },
+            "BRAHMAPUTRA_NW2": {
+                "keywords": [
+                    "nw-2", "nw2", "national waterway 2", "brahmaputra", "pandu",
+                    "jogighopa", "iwai", "inland water", "barge", "riverine",
+                    "dhubri", "sadiya"
+                ],
+                "invariant": (
+                    "Brahmaputra NW-2: IWAI National Waterway-2 (Dhubri–Sadiya 891 km) seasonal Least Available Depth (LAD) "
+                    "draft constraints, Pandu/Jogighopa multimodal terminal berthing, and Indo-Bangladesh Protocol (IBP) transit."
+                ),
+            },
+            "APDCL_SOLAR_OPEN_ACCESS": {
+                "keywords": [
+                    "apdcl", "solar open-access", "solar open access", "open access",
+                    "aerc", "net metering", "captive solar", "assam power", "discom",
+                    "solar rooftop"
+                ],
+                "invariant": (
+                    "APDCL Solar Open-Access: AERC (Assam Electricity Regulatory Commission) wheeling & cross-subsidy "
+                    "surcharge norms, Green Energy Open Access (GEOA) 100 kW threshold, and ABT/smart-metering settlement."
+                ),
+            },
+            "IS_7894_FLOOD_GEOTECH": {
+                "keywords": [
+                    "is-7894", "is 7894", "is7894", "flood", "embankment", "geotech",
+                    "geotechnical", "slope stability", "erosion", "scour",
+                    "brahmaputra erosion", "dyke", "levee", "seepage"
+                ],
+                "invariant": (
+                    "IS-7894 Flood Geotech: BIS IS-7894 embankment slope stability under sudden drawdown and steady seepage, "
+                    "alluvial silt/sand liquefaction checks, and Brahmaputra basin peak-discharge scour protection."
+                ),
+            },
+            "SILIGURI_CORRIDOR": {
+                "keywords": [
+                    "siliguri corridor", "chicken's neck", "chickens neck", "ne connectivity",
+                    "northeast corridor", "new jalpaiguri", "njp", "bogibeel",
+                    "dhola sadiya", "act east", "assam logistics"
+                ],
+                "invariant": (
+                    "Siliguri Corridor: 22 km strategic bottleneck requiring multimodal redundancy (NFR broad-gauge, "
+                    "NH-27, NW-2 riverine bypass via IBP), monsoon landslide resilience, and fuel/cold-chain buffer staging."
+                ),
+            },
         }
 
         # Intent Archetype Rules
@@ -88,20 +158,35 @@ class CognitiveIntentProfiler:
                 )
             }
 
-        # Bengali/Assamese Script
+        # Bengali/Assamese Script (note: \u09F0 'ৰ' and \u09F1 'ৱ' are Assamese-specific)
         if re.search(r'[\u0980-\u09FF]', query):
+            is_assamese_script = bool(re.search(r'[\u09F0\u09F1]', query))
             return {
                 "language": "assamese_bengali",
                 "directive": (
-                    "User is writing in Assamese/Bengali script. "
-                    "Respond gracefully in the respective language."
+                    "User is writing in Assamese (Axomiya) script. Respond gracefully in natural Assamese."
+                    if is_assamese_script
+                    else "User is writing in Assamese/Bengali script. Respond gracefully in the respective language."
                 )
             }
 
-        # Check Latin-script tokens for Hinglish
+        # Check Latin-script tokens for Romanized Assamese and Hinglish
         words = re.findall(r'\b[a-zA-Z]+\b', q_lower)
+        assamese_count = sum(1 for w in words if w in self.romanized_assamese_keywords)
         hinglish_count = sum(1 for w in words if w in self.hinglish_keywords)
+
+        is_romanized_assamese = (assamese_count >= 2) or (len(words) <= 5 and assamese_count >= 1)
         is_hinglish = (hinglish_count >= 2) or (len(words) <= 5 and hinglish_count >= 1)
+
+        if is_romanized_assamese and assamese_count >= hinglish_count:
+            return {
+                "language": "romanized_assamese",
+                "directive": (
+                    "CRITICAL LANGUAGE DIRECTIVE: The user communicates in natural Romanized Assamese (Axomiya in Latin script). "
+                    "Respond in warm, natural, authoritative Romanized Assamese / Assam-grounded consultative tone. "
+                    "Respect regional context (GTAC, Brahmaputra, APDCL, local mandis) without switching to stiff textbook English."
+                )
+            }
 
         if is_hinglish:
             return {
@@ -121,13 +206,26 @@ class CognitiveIntentProfiler:
             )
         }
 
+    def detect_assam_ne_ontology(self, query: str) -> Dict[str, Any]:
+        """Extracts Assam & Northeast India strategic domain ontology tags and invariants."""
+        q = query.lower()
+        tags: List[str] = []
+        invariants: List[str] = []
+        for tag, spec in self.assam_ne_ontology.items():
+            if any(kw in q for kw in spec["keywords"]):
+                tags.append(tag)
+                invariants.append(spec["invariant"])
+        return {"tags": tags, "invariants": invariants}
+
     def detect_domain(self, query: str) -> Dict[str, Any]:
         """Maps query to domain ontology and extracts real-world non-toy constraints."""
         q = query.lower()
+        assam_ne = self.detect_assam_ne_ontology(query)
+        result: Optional[Dict[str, Any]] = None
 
         # 1. E-Commerce & Retail
         if any(k in q for k in ["shoes", "shoe", "clothes", "clothing", "tshirt", "store", "shop", "ecommerce", "e-commerce", "sell", "buy", "cart", "checkout", "inventory", "products", "mens", "womens", "kids", "sneakers", "footwear", "retail", "dukan"]):
-            return {
+            result = {
                 "domain": "ecommerce",
                 "invariants": [
                     "Variant Management: Shoes require a multi-dimensional matrix (Brand -> Model -> Color -> Sizes like UK 6-11) with independent SKU stock per variant, not a single scalar size.",
@@ -141,8 +239,8 @@ class CognitiveIntentProfiler:
             }
 
         # 2. Fintech & Banking
-        if any(k in q for k in ["bank", "payment", "loan", "emi", "transaction", "wallet", "transfer", "ledger", "balance", "crypto", "trading", "stock"]):
-            return {
+        elif any(k in q for k in ["bank", "payment", "loan", "emi", "transaction", "wallet", "transfer", "ledger", "balance", "crypto", "trading", "stock"]):
+            result = {
                 "domain": "fintech",
                 "invariants": [
                     "Double-Entry Ledger: Every monetary transfer must have an immutable debit and credit pair; zero balance drift.",
@@ -152,8 +250,8 @@ class CognitiveIntentProfiler:
             }
 
         # 3. Healthcare & Medicine
-        if any(k in q for k in ["doctor", "hospital", "clinic", "patient", "disease", "symptom", "medicine", "pharmacy", "health"]):
-            return {
+        elif any(k in q for k in ["doctor", "hospital", "clinic", "patient", "disease", "symptom", "medicine", "pharmacy", "health"]):
+            result = {
                 "domain": "healthcare",
                 "invariants": [
                     "Regulatory Disclaimer: Clear clinical guidance disclaimers.",
@@ -163,8 +261,8 @@ class CognitiveIntentProfiler:
             }
 
         # 4. Logistics & Fleet
-        if any(k in q for k in ["freight", "truck", "corridor", "demurrage", "warehouse", "depot", "fleet", "shipping container", "multimodal"]):
-            return {
+        elif any(k in q for k in ["freight", "truck", "corridor", "demurrage", "warehouse", "depot", "fleet", "shipping container", "multimodal"]):
+            result = {
                 "domain": "logistics",
                 "invariants": [
                     "Dynamic Corridors: Turnaround times, fuel surcharges, toll optimization.",
@@ -173,8 +271,8 @@ class CognitiveIntentProfiler:
             }
 
         # 5. Search, AEO, GEO & Digital Visibility
-        if any(k in q for k in ["seo", "aeo", "geo", "audit", "meta tag", "search engine", "ranking", "perplexity", "schema", "sitemap", "backlink"]):
-            return {
+        elif any(k in q for k in ["seo", "aeo", "geo", "audit", "meta tag", "search engine", "ranking", "perplexity", "schema", "sitemap", "backlink"]):
+            result = {
                 "domain": "digital_marketing_seo",
                 "invariants": [
                     "Multi-Pillar Auditing: Balance Traditional SEO, Conversational AEO, and Generative GEO.",
@@ -183,14 +281,27 @@ class CognitiveIntentProfiler:
                 ]
             }
 
-        # 6. Default General Software
-        return {
-            "domain": "general_software",
-            "invariants": [
-                "Scalability & Decoupling: Stateless API layer with durable persistence.",
-                "Zero-Tolerance for Hallucination: Grounded architecture and clear trade-offs."
-            ]
-        }
+        # 6. Assam & Northeast India Strategic Domain
+        elif assam_ne["tags"]:
+            result = {
+                "domain": "assam_ne_strategic",
+                "invariants": list(assam_ne["invariants"]),
+            }
+
+        # 7. Default General Software
+        else:
+            result = {
+                "domain": "general_software",
+                "invariants": [
+                    "Scalability & Decoupling: Stateless API layer with durable persistence.",
+                    "Zero-Tolerance for Hallucination: Grounded architecture and clear trade-offs."
+                ]
+            }
+
+        if assam_ne["tags"] and result["domain"] != "assam_ne_strategic":
+            result["invariants"] = list(result["invariants"]) + assam_ne["invariants"]
+        result["ontology_tags"] = assam_ne["tags"]
+        return result
 
     def profile_query(self, query: str) -> CognitiveProfile:
         """Computes the full 5-tier cognitive profile of the incoming user request."""
@@ -239,6 +350,7 @@ class CognitiveIntentProfiler:
             target_role=target_role,
             domain=dom_info["domain"],
             domain_invariants=dom_info["invariants"],
+            domain_ontology_tags=dom_info.get("ontology_tags", []),
             prohibit_code_dump=prohibit_code_dump,
             requires_progressive_disclosure=requires_progressive_disclosure,
             consultation_roadmap=dom_info if archetype == "ADVISORY_STRATEGY" else None

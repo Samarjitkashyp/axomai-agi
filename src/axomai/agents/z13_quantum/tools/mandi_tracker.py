@@ -3,7 +3,11 @@ Z13 Quantum - Global & Sovereign Commodity Market Surveillance Tool.
 Tracks wholesale commodity rates, national mandi benchmarks, and global futures.
 """
 
+import logging
+import re
 from typing import Dict, Any, List, Optional
+
+logger = logging.getLogger(__name__)
 
 COMMODITY_BENCHMARKS = [
     {
@@ -59,6 +63,15 @@ COMMODITY_BENCHMARKS = [
         "retail_mrp_range_inr": "₹350 – ₹480",
         "retail_margin_pct": 32.0,
         "trend": "STABLE (+3.2% export demand)"
+    },
+    {
+        "commodity": "Assam GTAC CTC & Orthodox Tea",
+        "market": "Guwahati Tea Auction Centre (GTAC) / Upper Assam",
+        "wholesale_price_inr": 255.0,
+        "unit": "per kg",
+        "retail_mrp_range_inr": "₹380 – ₹540",
+        "retail_margin_pct": 34.0,
+        "trend": "STRONG (+4.8% second-flush export demand)"
     }
 ]
 
@@ -209,4 +222,96 @@ class MandiTracker:
             results = agmarknet_quotes + results
         return results
 
+    def sync_regional_telemetry_to_world_model(
+        self,
+        query: str = "assam tea",
+        include_live: bool = True,
+        target_world_model: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Pushes live and benchmark Assam tea & regional commodity metrics into world_model.record_metric_sample()."""
+        wm = target_world_model
+        if wm is None:
+            from axomai.cognition.world_model import world_model as default_world_model
+            wm = default_world_model
+
+        if include_live:
+            records = self.get_benchmarks(query)
+        else:
+            q_lower = query.lower()
+            scored = [
+                (
+                    sum(1 for w in q_lower.split() if w in b["commodity"].lower() or w in b["market"].lower()),
+                    b,
+                )
+                for b in self.benchmarks
+            ]
+            scored.sort(key=lambda x: x[0], reverse=True)
+            records = [b for _, b in scored]
+
+        recorded: List[Dict[str, Any]] = []
+        live_count = 0
+        benchmark_count = 0
+
+        for rec in records:
+            raw_price = rec.get("wholesale_price_inr")
+            if raw_price is None:
+                raw_price = rec.get("live_price")
+            if raw_price is None:
+                continue
+
+            try:
+                price_val = float(raw_price)
+            except (TypeError, ValueError):
+                continue
+
+            commodity_name = str(rec.get("commodity", "commodity"))
+            slug = re.sub(r"[^a-z0-9]+", "_", commodity_name.lower()).strip("_") or "commodity"
+            source_tag = str(rec.get("source") or "Z13_MANDI_BENCHMARK")
+            is_live = source_tag in {"AGMARKNET_LIVE", "LIVE_API"}
+            metric_name = f"mandi_{slug}_price"
+            uncertainty = 0.02 if is_live else 0.05
+
+            try:
+                sample_res = wm.record_metric_sample(
+                    metric_name=metric_name,
+                    value=price_val,
+                    source_ref=source_tag,
+                    uncertainty=uncertainty,
+                )
+                if is_live:
+                    live_count += 1
+                else:
+                    benchmark_count += 1
+                recorded.append({
+                    "metric": metric_name,
+                    "commodity": commodity_name,
+                    "value": price_val,
+                    "source_ref": source_tag,
+                    "persisted": bool(sample_res.get("persisted", False)),
+                })
+            except Exception as exc:
+                logger.warning("Failed to sync mandi metric '%s' to world_model: %s", metric_name, exc)
+
+        return {
+            "status": "SYNCED",
+            "query": query,
+            "samples_recorded": len(recorded),
+            "live_samples": live_count,
+            "benchmark_samples": benchmark_count,
+            "metrics": recorded,
+        }
+
 mandi_tracker = MandiTracker()
+
+
+def sync_regional_telemetry_to_world_model(
+    query: str = "assam tea",
+    include_live: bool = True,
+    target_world_model: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Module-level helper delegating regional Assam tea & commodity telemetry sync to mandi_tracker."""
+    return mandi_tracker.sync_regional_telemetry_to_world_model(
+        query=query,
+        include_live=include_live,
+        target_world_model=target_world_model,
+    )

@@ -199,12 +199,8 @@
       </div>
     </div>
 
-    <!-- Right: Ops Hub & Clean New Chat Action -->
+    <!-- Right: Clean New Chat Action -->
     <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-      <button onclick="toggleOpsHub(true)" class="px-2.5 sm:px-3.5 py-1.5 rounded-lg border border-sky-500/40 hover:border-sky-400 bg-sky-500/10 hover:bg-sky-500/20 text-xs font-medium text-sky-300 transition-colors flex items-center gap-1.5" title="Open Command & Operations Hub">
-        <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-sky-400"></i>
-        <span>Ops<span class="hidden sm:inline"> Hub</span></span>
-      </button>
       <button onclick="clearChatUI()" class="px-2.5 sm:px-3.5 py-1.5 rounded-lg border border-slate-700/80 hover:border-slate-600 bg-cardDark/60 hover:bg-cardDark text-xs font-medium text-slate-200 transition-colors flex items-center gap-1.5" title="Start New Conversation">
         <i data-lucide="plus" class="w-3.5 h-3.5 text-slate-400"></i>
         <span>New<span class="hidden sm:inline"> Chat</span></span>
@@ -315,6 +311,18 @@
 
       const globeGroup = new THREE.Group();
       scene.add(globeGroup);
+
+      function updateGlobeViewport() {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        const aspect = w / Math.max(1, h);
+        globeGroup.scale.setScalar(w < 640 ? 0.56 : 1.0);
+        camera.position.z = aspect < 1.0 ? 440 : 370;
+        camera.aspect = aspect;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+      updateGlobeViewport();
 
       const radius = 125;
       const textureLoader = new THREE.TextureLoader();
@@ -787,11 +795,7 @@
       globeGroup.rotation.y = 1.35;
 
       // Handle Resize
-      window.addEventListener('resize', () => {
-        camera.aspect = window.innerWidth / window.innerHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
-      });
+      window.addEventListener('resize', updateGlobeViewport);
 
       // 60FPS Animation Loop
       let clock = 0;

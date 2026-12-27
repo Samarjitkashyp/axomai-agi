@@ -83,8 +83,8 @@ class TestAxomAIPhases13And14(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             mem = SemanticGraphMemory(db_path=Path(tmp) / "sem_cache.db")
             import hashlib
-            h = hashlib.sha256(b"text-embedding-004:assam tea").hexdigest()
-            mem._save_cached_embedding(h, "text-embedding-004", [0.1, 0.2, 0.3])
+            h = hashlib.sha256(b"gemini-embedding-001:assam tea").hexdigest()
+            mem._save_cached_embedding(h, "gemini-embedding-001", [0.1, 0.2, 0.3])
             with patch.dict(os.environ, {"GEMINI_API_KEY": "dummy-key"}, clear=False):
                 self.assertEqual(mem._embed_text_neural("assam tea"), [0.1, 0.2, 0.3])
 

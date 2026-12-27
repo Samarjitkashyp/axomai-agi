@@ -78,6 +78,20 @@ print(json.dumps({'success': True, 'outputs': outputs, 'latencies_ms': latencies
 """
 
 
+def _docker_image_ready(image: str) -> bool:
+    """Returns True only if Docker daemon is reachable and the sandbox image is already present locally."""
+    try:
+        probe = subprocess.run(
+            ["docker", "image", "inspect", image],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        return probe.returncode == 0
+    except Exception:
+        return False
+
+
 def _build_docker_command(image: str) -> List[str]:
     """Builds a rootless, network-disabled, read-only Docker command for sandboxed Python execution."""
     return [
@@ -124,7 +138,7 @@ def run_sandboxed_python(
     mode = os.getenv("AXOMAI_SANDBOX_MODE", "auto").strip().lower()
     docker_bin = shutil.which("docker")
     docker_image = os.getenv("AXOMAI_SANDBOX_IMAGE", "python:3.11-slim").strip() or "python:3.11-slim"
-    use_docker = (mode == "docker") or (mode == "auto" and bool(docker_bin))
+    use_docker = (mode == "docker") or (mode == "auto" and bool(docker_bin) and _docker_image_ready(docker_image))
 
     if mode == "docker" and not docker_bin:
         return {"success": False, "error": "Docker binary not found while AXOMAI_SANDBOX_MODE=docker", "outputs": [], "latencies_ms": []}

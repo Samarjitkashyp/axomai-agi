@@ -76,12 +76,34 @@ class WarGameSimulator:
             }
         ]
 
-        # Evaluate scenarios scaled dynamically to strategic_goal & horizon
+        # Incorporate live WorldModel metric_trajectories when present
+        trajectories = getattr(self.world_model, "metric_trajectories", None) or {}
+        world_model_metrics_used: List[str] = []
+        world_model_risk_penalty = 0.0
+        if isinstance(trajectories, dict) and trajectories:
+            metric_risks: List[float] = []
+            for metric_name, points in sorted(trajectories.items()):
+                if not points:
+                    continue
+                world_model_metrics_used.append(metric_name)
+                latest = points[-1]
+                uncertainty = float(latest.get("uncertainty", 0.05))
+                rel_change = 0.0
+                if len(points) >= 2:
+                    prev_val = float(points[-2].get("value", 0.0))
+                    curr_val = float(latest.get("value", 0.0))
+                    rel_change = abs(curr_val - prev_val) / max(1.0, abs(prev_val))
+                metric_risks.append(min(5.0, uncertainty * 20.0 + rel_change * 10.0))
+            if metric_risks:
+                world_model_risk_penalty = min(10.0, round(sum(metric_risks) / len(metric_risks), 2))
+
+        # Evaluate scenarios scaled dynamically to strategic_goal, horizon & world_model trajectories
         horizon_penalty = min(8.0, max(0.0, (target_horizon_days - 30) * 0.05))
+        total_penalty = horizon_penalty + world_model_risk_penalty
         for i in range(min(num_scenarios, len(scenario_templates))):
             s = scenario_templates[i]
-            resilience = round(max(60.0, s["base_survival_pct"] - horizon_penalty), 2)
-            margin_ret = round(max(55.0, s["hedged_margin_retained_pct"] - horizon_penalty * 0.8), 2)
+            resilience = round(max(50.0, s["base_survival_pct"] - total_penalty), 2)
+            margin_ret = round(max(45.0, s["hedged_margin_retained_pct"] - total_penalty * 0.8), 2)
             branches.append({
                 "scenario_id": f"branch_{i+1:02d}",
                 "scenario_name": f"{s['name']} [{strategic_goal[:36]}]",
@@ -105,6 +127,8 @@ class WarGameSimulator:
             "branches": branches,
             "composite_resilience_index": avg_resilience,
             "projected_margin_retention_pct": avg_margin,
+            "world_model_metrics_used": world_model_metrics_used,
+            "world_model_risk_adjustment": world_model_risk_penalty,
             "optimal_battle_tested_path": (
                 f"For '{strategic_goal}' over {target_horizon_days} days: deploy multi-modal inland waterway "
                 "routing, Garman-Kohlhagen option collar, and captive solar arbitrage with Z Sentinel perimeter."

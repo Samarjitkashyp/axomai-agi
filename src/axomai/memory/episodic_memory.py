@@ -9,6 +9,7 @@ import json
 import math
 import re
 import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -131,7 +132,7 @@ class EpisodicMemory:
         metadata: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """Records an execution experience with its self-critique lesson."""
-        episode_id = f"ep_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')[:17]}"
+        episode_id = f"ep_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
         timestamp = datetime.now(timezone.utc).isoformat()
         tokens = " ".join(self._tokenize(f"{query} {reflection} {lesson_learned}"))
         
@@ -190,6 +191,29 @@ class EpisodicMemory:
         # Sort by similarity descending, then reward_score
         scored.sort(key=lambda x: (x["similarity"], x["reward_score"]), reverse=True)
         return [s for s in scored if s["similarity"] > 0.05][:top_k]
+
+    def list_recent_episodes(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Returns the most recent episodic experiences across all domains."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM episodic_episodes ORDER BY timestamp DESC LIMIT ?",
+                (max(1, int(limit)),),
+            )
+            rows = cursor.fetchall()
+        return [
+            {
+                "episode_id": row["episode_id"],
+                "query": row["query"],
+                "agent_id": row["agent_id"],
+                "outcome_status": row["outcome_status"],
+                "reward_score": row["reward_score"],
+                "reflection": row["reflection"],
+                "lesson_learned": row["lesson_learned"],
+                "timestamp": row["timestamp"],
+            }
+            for row in rows
+        ]
 
     def get_stats(self) -> Dict[str, Any]:
         with self._get_connection() as conn:

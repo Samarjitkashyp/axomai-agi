@@ -8,6 +8,7 @@ Transforms single-domain evolution into a true general-purpose scientific labora
 5. Persists complete audit trail in ImprovementLedger and advances versioned cognition (v4.0 -> v4.1).
 """
 
+import logging
 import time
 import math
 import json
@@ -20,6 +21,8 @@ from dataclasses import dataclass, field, asdict
 from axomai.config import settings
 from axomai.metamorphosis.self_patcher import self_patcher
 from axomai.memory.episodic_memory import episodic_memory
+
+logger = logging.getLogger(__name__)
 
 @dataclass
 class EvolutionTarget:
@@ -64,8 +67,8 @@ class ExperimentManager:
                     self.cognitive_version = data.get("current_version", "v4.0")
                     self.improvements_count = data.get("improvements_count", 0)
                     self.improvement_history = data.get("history", [])
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed loading improvement ledger %s: %s", self.ledger_file, exc)
 
     def _save_ledger(self):
         """Persists the improvement ledger to disk."""
@@ -77,8 +80,8 @@ class ExperimentManager:
                     "last_updated": datetime.now(timezone.utc).isoformat(),
                     "history": self.improvement_history
                 }, f, indent=2)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed saving improvement ledger %s: %s", self.ledger_file, exc)
 
     def run_experiment(self, target: EvolutionTarget) -> Dict[str, Any]:
         """
@@ -263,26 +266,58 @@ class ExperimentManager:
         Variant C: Streamlined Mathematical Reduction
         """
         fn = target.function_name or "execute"
+        base = target.baseline_code
 
-        # Variant A: Fast-path
-        code_a = target.baseline_code.replace(
-            f"def {fn}(",
-            f"# [Variant A: Memoized Fast-Path]\n_memo_cache = {{}}\ndef {fn}("
+        # Variant A: Fast-path JSON-keyed memoization
+        code_a = base.replace(f"def {fn}(", f"def _inner_{fn}(", 1)
+        code_a = (
+            f"# [Variant A: Memoized Fast-Path]\n"
+            f"_memo_cache = {{}}\n"
+            f"{code_a}\n\n"
+            f"def {fn}(*args, **kwargs):\n"
+            f"    import json\n"
+            f"    key = json.dumps({{'a': args, 'k': kwargs}}, sort_keys=True, default=str)\n"
+            f"    if key not in _memo_cache:\n"
+            f"        _memo_cache[key] = _inner_{fn}(*args, **kwargs)\n"
+            f"    return _memo_cache[key]\n"
         )
-        if "return " in code_a:
-            code_a = code_a.replace(f"def {fn}", f"def _inner_{fn}") + f"\ndef {fn}(**kwargs):\n    import json\n    key = json.dumps(kwargs, sort_keys=True, default=str)\n    if key not in _memo_cache:\n        _memo_cache[key] = _inner_{fn}(**kwargs)\n    return _memo_cache[key]\n"
 
-        # Variant B: Defensive Coercion
-        code_b = target.baseline_code.replace(
-            f"def {fn}(",
-            f"# [Variant B: Defensive Coerced Bounded Execution]\ndef {fn}("
+        # Variant B: Defensive Coercion & String Normalization
+        code_b = base.replace(f"def {fn}(", f"def _guarded_{fn}(", 1)
+        code_b = (
+            f"# [Variant B: Defensive Coerced Bounded Execution]\n"
+            f"{code_b}\n\n"
+            f"def {fn}(*args, **kwargs):\n"
+            f"    cleaned_args = tuple(a.strip() if isinstance(a, str) else a for a in args)\n"
+            f"    cleaned_kwargs = {{k: (v.strip() if isinstance(v, str) else v) for k, v in kwargs.items()}}\n"
+            f"    return _guarded_{fn}(*cleaned_args, **cleaned_kwargs)\n"
         )
 
-        # Variant C: Streamlined Direct Reduction
-        code_c = target.baseline_code.replace(
-            f"def {fn}(",
-            f"# [Variant C: Streamlined Direct Closed-Form]\ndef {fn}("
+        # Variant C: Streamlined Tuple-Keyed LUT Reduction
+        code_c = base.replace(f"def {fn}(", f"def _streamlined_{fn}(", 1)
+        code_c = (
+            f"# [Variant C: Streamlined Direct Closed-Form]\n"
+            f"_fast_lut = {{}}\n"
+            f"{code_c}\n\n"
+            f"def {fn}(*args, **kwargs):\n"
+            f"    if not kwargs and len(args) <= 4:\n"
+            f"        try:\n"
+            f"            if args in _fast_lut:\n"
+            f"                return _fast_lut[args]\n"
+            f"            res = _streamlined_{fn}(*args)\n"
+            f"            if len(_fast_lut) < 512:\n"
+            f"                _fast_lut[args] = res\n"
+            f"            return res\n"
+            f"        except Exception:\n"
+            f"            return _streamlined_{fn}(*args)\n"
+            f"    return _streamlined_{fn}(*args, **kwargs)\n"
         )
+
+        for label, code in [("Variant A", code_a), ("Variant B", code_b), ("Variant C", code_c)]:
+            try:
+                ast.parse(code)
+            except SyntaxError as exc:
+                logger.warning("Synthesized %s failed AST validation for '%s': %s", label, fn, exc)
 
         return [
             CandidateResult(candidate_id=f"cand_{target.target_id}_varA", variant_type="FAST_PATH_MEMOIZATION", code=code_a),

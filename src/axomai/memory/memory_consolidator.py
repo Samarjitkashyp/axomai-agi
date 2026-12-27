@@ -12,7 +12,7 @@ class MemoryConsolidator:
 
     def consolidate(self, min_reward: float = 0.80, limit: int = 20) -> Dict[str, Any]:
         """Reviews recent high-reward episodes, deduplicates lessons, and promotes verified facts."""
-        episodes = episodic_memory.recall_relevant_lessons("Assam", top_k=limit)
+        episodes = episodic_memory.list_recent_episodes(limit=limit)
         seen_lessons: set = set()
         promoted = 0
         duplicates_skipped = 0

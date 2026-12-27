@@ -5,6 +5,7 @@ with full 4D temporal tracking (valid_from, valid_to, session_origin, epistemic_
 autonomous triple extraction from raw dialogue, and multi-hop relational pathfinding.
 """
 
+import hashlib
 import sqlite3
 import json
 import logging
@@ -166,17 +167,32 @@ class SemanticGraphMemory:
     def add_entity(self, name: str, entity_type: str = "UNKNOWN_CONCEPT", attributes: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         clean_name = name.strip()
-        entity_id = f"ent_{abs(hash(clean_name.lower())) % 1000000:06d}"
+        digest = hashlib.sha256(clean_name.lower().encode("utf-8")).hexdigest()[:12]
+        entity_id = f"ent_{digest}"
         with self._lock:
             with self._get_connection() as conn:
-                conn.execute("""
-                    INSERT INTO semantic_entities (entity_id, entity_name, entity_type, attributes_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(entity_name) DO UPDATE SET
-                        entity_type = CASE WHEN excluded.entity_type != 'UNKNOWN_CONCEPT' THEN excluded.entity_type ELSE semantic_entities.entity_type END,
-                        attributes_json = excluded.attributes_json,
-                        updated_at = excluded.updated_at
-                """, (entity_id, clean_name, entity_type, json.dumps(attributes or {}), now, now))
+                existing = conn.execute(
+                    "SELECT entity_id FROM semantic_entities WHERE LOWER(entity_name) = LOWER(?)",
+                    (clean_name,),
+                ).fetchone()
+                if existing:
+                    entity_id = existing["entity_id"]
+                    conn.execute("""
+                        UPDATE semantic_entities
+                        SET entity_type = CASE WHEN ? != 'UNKNOWN_CONCEPT' THEN ? ELSE entity_type END,
+                            attributes_json = ?,
+                            updated_at = ?
+                        WHERE entity_id = ?
+                    """, (entity_type, entity_type, json.dumps(attributes or {}), now, entity_id))
+                else:
+                    conn.execute("""
+                        INSERT INTO semantic_entities (entity_id, entity_name, entity_type, attributes_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(entity_id) DO UPDATE SET
+                            entity_type = CASE WHEN excluded.entity_type != 'UNKNOWN_CONCEPT' THEN excluded.entity_type ELSE semantic_entities.entity_type END,
+                            attributes_json = excluded.attributes_json,
+                            updated_at = excluded.updated_at
+                    """, (entity_id, clean_name, entity_type, json.dumps(attributes or {}), now, now))
                 conn.commit()
         return {"entity_id": entity_id, "name": clean_name, "type": entity_type}
 

@@ -9,11 +9,14 @@ Perception + World Model + Self Model + Beliefs ->
 -> Candidate Goals -> Deliberative Scoring -> Prioritized Strategic Goals.
 """
 
+import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 from axomai.cognition.self_model import self_model, SelfModel
 from axomai.cognition.world_model import world_model, WorldModel
 from axomai.cognition.belief_manager import belief_manager, BeliefManager
+
+logger = logging.getLogger(__name__)
 
 class StrategicGoal:
     """A deeply deliberated autonomous goal."""
@@ -247,8 +250,8 @@ class CognitiveGoalFormation:
                     capability_growth=0.99
                 )
                 candidates.append(g)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("CognitiveGoalFormation vulnerability assessment failed: %s", exc)
 
         # Sort candidates by composite priority score
         candidates.sort(key=lambda x: x.priority_score, reverse=True)

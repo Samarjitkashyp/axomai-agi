@@ -7,6 +7,7 @@ Executes autonomous background consolidation cycles during idle or pulse periods
 """
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -18,6 +19,8 @@ from pydantic import BaseModel, Field
 from axomai.config import settings
 from axomai.memory.semantic_graph_memory import semantic_graph_memory
 from axomai.memory.episodic_memory import episodic_memory
+
+logger = logging.getLogger(__name__)
 
 class UserPersonaTwin(BaseModel):
     user_title: str = "Enterprise Operator & Sovereign Decision-Maker"
@@ -57,8 +60,8 @@ class SubconsciousConsolidationDaemon:
                         data = json.load(f)
                         self._persona_twin = UserPersonaTwin(**data)
                         return self._persona_twin
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed loading UserPersonaTwin from %s: %s", self.twin_file, exc)
 
             self._persona_twin = UserPersonaTwin()
             self._save_persona_twin()
@@ -71,8 +74,8 @@ class SubconsciousConsolidationDaemon:
                 try:
                     with open(self.twin_file, "w", encoding="utf-8") as f:
                         json.dump(self._persona_twin.model_dump(), f, indent=2)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed saving UserPersonaTwin to %s: %s", self.twin_file, exc)
 
     def run_consolidation_cycle(self, idle_mode: bool = False) -> Dict[str, Any]:
         """
@@ -131,8 +134,8 @@ class SubconsciousConsolidationDaemon:
                 """)
                 pruned_triples = cursor.rowcount
                 conn.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Subconscious pruning of semantic_triples failed: %s", exc)
 
         # Prune empty or corrupted session conversation files
         if self.sessions_dir.exists():
@@ -143,12 +146,13 @@ class SubconsciousConsolidationDaemon:
                     if data.get("turns_count", 0) == 0 and not data.get("turns"):
                         sfile.unlink()
                         cleaned_sessions += 1
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Removing unreadable session file %s: %s", sfile, exc)
                     try:
                         sfile.unlink()
                         cleaned_sessions += 1
-                    except Exception:
-                        pass
+                    except Exception as unlink_exc:
+                        logger.warning("Failed removing unreadable session file %s: %s", sfile, unlink_exc)
 
         return {
             "pruned_superseded_triples": pruned_triples,
@@ -281,8 +285,8 @@ class SubconsciousConsolidationDaemon:
 
             if len(twin.abstracted_axioms) > 30:
                 twin.abstracted_axioms = twin.abstracted_axioms[-30:]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Subconscious causal abstraction failed: %s", exc)
 
         return {
             "axioms_synthesized": axioms_added,

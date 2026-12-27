@@ -1,46 +1,46 @@
 # Web & API
-fastapi
-uvicorn
-pydantic
-pydantic-settings
-jinja2
-python-multipart
-httpx
-requests
-ddgs
+fastapi>=0.162.5
+uvicorn>=0.54.0
+pydantic>=2.14.3
+pydantic-settings>=2.16.2
+jinja2>=3.1.6
+python-multipart>=0.0.33
+httpx>=0.28.1
+requests>=2.34.2
+ddgs>=9.16.1
 
 # Database & Storage
-sqlalchemy
-psycopg[binary]
-psycopg2-binary
-asyncpg
-greenlet
-duckdb
+sqlalchemy>=2.1.8
+psycopg[binary]>=3.3.9
+psycopg2-binary>=2.9.13
+asyncpg>=0.32.0
+greenlet>=3.5.6
+duckdb>=2.0.0
 
 # AI & LLM Clients
-openai
-google-genai
+openai>=3.50.0
+google-genai>=3.3.0
 
 # Data Science & Graph
-pandas
-numpy
-networkx
+pandas>=3.1.1
+numpy>=2.4.6
+networkx>=3.6.1
 
 # Documents & Media
-pillow
-python-docx
-python-pptx
-openpyxl
-reportlab
-pymupdf
-pdfplumber
-beautifulsoup4
-edge-tts
-toml
+pillow>=13.0.0
+python-docx>=1.2.0
+python-pptx>=1.0.2
+openpyxl>=3.1.5
+reportlab>=5.1.0
+pymupdf>=2.1
+pdfplumber>=0.11.10
+beautifulsoup4>=4.15.0
+edge-tts>=7.4.2
+toml>=0.10.2
 
 # System & CLI
-psutil
-rich
-websockets
-cryptography
-python-dotenv
+psutil>=7.2.2
+rich>=15.0.0
+websockets>=17.4
+cryptography>=50.0.2
+python-dotenv>=1.2.4

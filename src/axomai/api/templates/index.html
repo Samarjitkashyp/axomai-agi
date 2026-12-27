@@ -228,6 +228,12 @@
             Autonomous intelligence for portal crawling, document downloads, OCR transcription, and enterprise analytics.
           </p>
         </div>
+        <div class="flex flex-wrap items-center justify-center gap-2 pt-2 max-w-xl mx-auto">
+          <button type="button" onclick="runQuickPrompt('Check latest Assam tea auction and Indian mandi commodity prices')" class="px-3 py-1.5 rounded-full border border-slate-700/80 bg-cardDark/70 hover:border-sky-500/60 hover:text-sky-300 text-xs text-slate-300 transition-colors">Assam Tea &amp; Mandi</button>
+          <button type="button" onclick="runQuickPrompt('Prepare a 100 MW solar power project feasibility & LCOE analysis for Assam')" class="px-3 py-1.5 rounded-full border border-slate-700/80 bg-cardDark/70 hover:border-emerald-500/60 hover:text-emerald-300 text-xs text-slate-300 transition-colors">100 MW Solar Feasibility</button>
+          <button type="button" onclick="runQuickPrompt('Run a technical SEO and security audit for https://assamexplorer.com')" class="px-3 py-1.5 rounded-full border border-slate-700/80 bg-cardDark/70 hover:border-amber-500/60 hover:text-amber-300 text-xs text-slate-300 transition-colors">SEO &amp; Security Audit</button>
+          <button type="button" onclick="document.getElementById('chat-file-input').click()" class="px-3 py-1.5 rounded-full border border-slate-700/80 bg-cardDark/70 hover:border-indigo-500/60 hover:text-indigo-300 text-xs text-slate-300 transition-colors">Upload PDF / Excel</button>
+        </div>
       </div>
 
     </div>
@@ -1300,6 +1306,10 @@
             </span>
           </div>
           <div id="${id}-actions" class="hidden pt-2 border-t border-slate-700/40 flex flex-wrap items-center gap-2">
+            <button type="button" onclick="copyAssistantMessage('${id}', this)" class="px-2.5 py-1 rounded-lg border border-slate-700 hover:border-slate-500 bg-slate-800/70 hover:bg-slate-800 text-[11px] text-slate-300 hover:text-white flex items-center gap-1.5 transition-colors">
+              <i data-lucide="copy" class="w-3.5 h-3.5 text-slate-400"></i>
+              <span>Copy</span>
+            </button>
             <button type="button" onclick="speakAssistantMessage('${id}')" class="px-2.5 py-1 rounded-lg border border-slate-700 hover:border-sky-500/60 bg-slate-800/70 hover:bg-slate-800 text-[11px] text-slate-300 hover:text-sky-300 flex items-center gap-1.5 transition-colors">
               <i data-lucide="volume-2" class="w-3.5 h-3.5 text-sky-400"></i>
               <span>Listen</span>
@@ -1348,6 +1358,31 @@
         container.scrollTop = container.scrollHeight;
         lucide.createIcons();
       }
+    }
+
+    function runQuickPrompt(text) {
+      const input = document.getElementById('user-query-input');
+      const form = input ? input.closest('form') : null;
+      if (!input || !form) return;
+      input.value = text;
+      form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    }
+
+    async function copyAssistantMessage(id, btn) {
+      const body = document.getElementById(`${id}-body`);
+      if (!body) return;
+      const raw = (body.dataset.rawText || body.innerText || '').trim();
+      if (!raw) return;
+      try {
+        await navigator.clipboard.writeText(raw);
+        if (btn) {
+          const span = btn.querySelector('span');
+          if (span) {
+            span.textContent = 'Copied!';
+            setTimeout(() => { span.textContent = 'Copy'; }, 1500);
+          }
+        }
+      } catch (_) {}
     }
 
     let activeRecognition = null;

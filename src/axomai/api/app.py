@@ -50,8 +50,16 @@ async def lifespan(app: FastAPI):
     sweeper_stop = threading.Event()
 
     def _ephemeral_doc_sweeper() -> None:
+        sweep_count = 0
         while not sweeper_stop.wait(timeout=120):
             cleanup_expired_or_session_documents()
+            sweep_count += 1
+            if sweep_count % 15 == 0:
+                try:
+                    from axomai.memory.subconscious_consolidation import subconscious_consolidation
+                    subconscious_consolidation.run_consolidation_cycle(idle_mode=True)
+                except Exception:
+                    pass
 
     sweeper_thread = threading.Thread(target=_ephemeral_doc_sweeper, name="ephemeral-doc-sweeper", daemon=True)
     sweeper_thread.start()

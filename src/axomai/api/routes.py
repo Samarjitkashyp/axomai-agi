@@ -11,7 +11,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Query, Header
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Query, Header, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -55,38 +55,59 @@ def _tag_ephemeral_document(
     session_id: Optional[str] = None,
     ttl_seconds: int = EPHEMERAL_DOC_TTL_SECONDS,
 ) -> None:
-    """Attach session_id and expires_at TTL metadata so uploaded files are auto-cleaned on session expiry."""
+    """Attach per-session expiry map so duplicate hashes across sessions are never deleted prematurely."""
     meta = dict(doc_record.metadata_ or {})
-    meta["session_id"] = (session_id or "ephemeral").strip() or "ephemeral"
-    meta["expires_at"] = time.time() + max(60, int(ttl_seconds))
+    sid = (session_id or "ephemeral").strip() or "ephemeral"
+    exp = time.time() + max(60, int(ttl_seconds))
+    expiries = dict(meta.get("session_expiries") or {})
+    expiries[sid] = exp
+    meta["session_expiries"] = expiries
+    meta["session_id"] = sid
+    meta["expires_at"] = max(float(meta.get("expires_at") or 0.0), exp)
     doc_record.metadata_ = meta
     flag_modified(doc_record, "metadata_")
     session.commit()
 
 
 def cleanup_expired_or_session_documents(session_id: Optional[str] = None) -> int:
-    """Deletes expired documents (or all documents for a specific session_id) from DB and disk."""
+    """Deletes expired documents (or removes a session's lease, deleting the doc when no active leases remain)."""
     now = time.time()
     deleted = 0
+    updated = False
     upload_root = (settings.STORAGE_DIR / "uploads").resolve()
     try:
         with Session(sync_engine) as session:
             docs = session.query(Document).all()
             for doc in docs:
-                meta = doc.metadata_ if isinstance(doc.metadata_, dict) else {}
-                doc_sess = meta.get("session_id")
-                exp = meta.get("expires_at")
-                should_delete = False
-                if session_id and doc_sess == session_id:
-                    should_delete = True
-                elif exp is not None:
+                meta = dict(doc.metadata_ or {}) if isinstance(doc.metadata_, dict) else {}
+                expiries = dict(meta.get("session_expiries") or {})
+                if not expiries and meta.get("session_id") and meta.get("expires_at") is not None:
                     try:
-                        if now > float(exp):
-                            should_delete = True
+                        expiries[str(meta["session_id"])] = float(meta["expires_at"])
                     except (TypeError, ValueError):
                         pass
-                if not should_delete:
+
+                if not expiries:
                     continue
+
+                if session_id and session_id in expiries:
+                    expiries.pop(session_id, None)
+                    updated = True
+
+                active_expiries = {
+                    k: float(v) for k, v in expiries.items()
+                    if isinstance(v, (int, float)) and float(v) > now
+                }
+                if len(active_expiries) != len(expiries):
+                    updated = True
+
+                if active_expiries:
+                    meta["session_expiries"] = active_expiries
+                    meta["expires_at"] = max(active_expiries.values())
+                    doc.metadata_ = meta
+                    flag_modified(doc, "metadata_")
+                    continue
+
                 if doc.file_path:
                     try:
                         fpath = Path(doc.file_path).resolve()
@@ -96,7 +117,7 @@ def cleanup_expired_or_session_documents(session_id: Optional[str] = None) -> in
                         logger.warning("Failed removing expired upload file %s: %s", doc.file_path, f_err)
                 session.delete(doc)
                 deleted += 1
-            if deleted:
+            if deleted or updated:
                 session.commit()
     except Exception as exc:
         logger.warning("Ephemeral document cleanup skipped: %s", exc)
@@ -126,6 +147,44 @@ def _require_api_key(
         token = authorization[7:].strip()
     if not token or not hmac.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+def _require_admin_key(
+    x_api_key: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    """Enforce AXOMAI_ADMIN_KEY (or AXOMAI_API_KEY) on destructive/admin routes even if public chat is open."""
+    import hmac
+    expected = (os.getenv("AXOMAI_ADMIN_KEY", "").strip() or os.getenv("AXOMAI_API_KEY", "").strip())
+    env_mode = os.getenv("ENV", settings.ENV).strip().lower()
+    if not expected:
+        if env_mode == "production":
+            raise HTTPException(
+                status_code=503,
+                detail="Server misconfiguration: AXOMAI_ADMIN_KEY is required in production.",
+            )
+        return
+    token = (x_api_key or "").strip()
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if not token or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=401, detail="Admin key required.")
+
+
+_PUBLIC_RATE_WINDOWS: Dict[str, List[float]] = {}
+_PUBLIC_RATE_LIMIT_MAX = int(os.getenv("AXOMAI_RATE_LIMIT_PER_MIN", "60"))
+
+
+def _rate_limit_public(request: Request) -> None:
+    """Sliding-window per-IP rate limiter (60 req/min default) for public chat/upload endpoints."""
+    client_ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
+    now = time.time()
+    cutoff = now - 60.0
+    history = [t for t in _PUBLIC_RATE_WINDOWS.get(client_ip, []) if t >= cutoff]
+    if len(history) >= _PUBLIC_RATE_LIMIT_MAX:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded. Please wait a minute.")
+    history.append(now)
+    _PUBLIC_RATE_WINDOWS[client_ip] = history
 
 
 def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
@@ -419,7 +478,7 @@ def cleanup_session_documents(req: SessionCleanupRequest, _: None = Depends(_req
     return {"success": True, "session_id": req.session_id, "deleted_count": removed}
 
 
-@router.post("/upload", dependencies=[Depends(_require_api_key)])
+@router.post("/upload", dependencies=[Depends(_require_api_key), Depends(_rate_limit_public)])
 def upload_file(
     file: UploadFile = File(...),
     session_id: Optional[str] = Form(default=None),
@@ -683,8 +742,8 @@ def stream_analytics(req: AnalyticsRequest, _: None = Depends(_require_api_key))
         }
     )
 
-@router.post("/master-stream", dependencies=[Depends(_require_api_key)])
-@router.post("/master/stream", dependencies=[Depends(_require_api_key)])
+@router.post("/master-stream", dependencies=[Depends(_require_api_key), Depends(_rate_limit_public)])
+@router.post("/master/stream", dependencies=[Depends(_require_api_key), Depends(_rate_limit_public)])
 def stream_master_orchestrator(req: MasterRequest, _: None = Depends(_require_api_key)):
     """
     Unified Autonomous Master Orchestrator SSE Streaming Endpoint.
@@ -1003,11 +1062,11 @@ def get_task_logs(limit: int = 20, db: Session = Depends(get_db)):
         })
     return results
 
-@router.post("/cleanup-all", dependencies=[Depends(_require_api_key)])
+@router.post("/cleanup-all", dependencies=[Depends(_require_admin_key)])
 def cleanup_all_session_data(
     confirm_token: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
-    _: None = Depends(_require_api_key),
+    _: None = Depends(_require_admin_key),
 ):
     """
     Purges all documents, chunks, task logs, and temporary uploaded files
@@ -1028,8 +1087,8 @@ def cleanup_all_session_data(
                 fp = Path(d.file_path)
                 if fp.exists() and UPLOAD_DIR in fp.parents:
                     fp.unlink()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed deleting upload file %s during cleanup_all: %s", d.file_path, exc)
         db.query(Document).delete()
         db.commit()
 

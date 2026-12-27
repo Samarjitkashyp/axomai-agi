@@ -173,20 +173,26 @@ class CognitiveCore:
                 except Exception as m_err:
                     executed_mission = {"status": "EXECUTION_ERROR", "error": str(m_err)}
 
-        # 6. Empirical Prediction Emission (kept PENDING_VERIFICATION until independent real-world outcome)
+        # 6. Empirical Prediction Emission (only when mission actually ran; calibrated confidence)
         active_prediction = None
-        if executed_mission and strategic_goals:
+        if (
+            executed_mission
+            and executed_mission.get("status") not in ("APPROVAL_REQUIRED", "BUDGET_CAP_PAUSED", "EXECUTION_ERROR")
+            and strategic_goals
+        ):
             try:
                 from datetime import timedelta
                 from axomai.learning.prediction_engine import prediction_engine
                 top_goal = strategic_goals[0]
+                dom = top_goal.get("target_agent", "general")
+                cal_conf = prediction_engine.get_calibrated_confidence(dom, float(top_goal.get("feasibility", 0.85)))
                 verify_deadline = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
                 pred = prediction_engine.emit_prediction(
-                    domain=top_goal.get("target_agent", "general"),
+                    domain=dom,
                     target_entity=top_goal.get("title", "Strategic Objective")[:60],
                     hypothesis=f"Autonomous pipeline will satisfy acceptance criteria for: {top_goal.get('action_directive', '')[:100]}",
                     predicted_outcome="MISSION_DELIVERABLES_VERIFIED",
-                    confidence=top_goal.get("feasibility", 0.85),
+                    confidence=cal_conf,
                     deadline=verify_deadline,
                 )
                 active_prediction = {
@@ -195,8 +201,9 @@ class CognitiveCore:
                     "confidence": pred.confidence,
                     "deadline": pred.deadline,
                 }
-            except Exception:
-                pass
+            except Exception as pred_err:
+                import logging
+                logging.getLogger(__name__).warning("Prediction emission failed: %s", pred_err)
 
         result = {
             "cycle_index": self.deliberation_count,

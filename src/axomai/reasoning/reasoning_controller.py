@@ -33,6 +33,7 @@ class ReasoningController:
         contradictions = ctx.get("contradictions") or []
 
         numbers = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", problem or "")]
+        computed_math = self._evaluate_math_snippet(problem) if mode == "MATHEMATICAL" else None
         hypotheses: List[Dict[str, Any]] = [
             {
                 "hypothesis_id": "hyp_primary",
@@ -63,11 +64,38 @@ class ReasoningController:
         return {
             "reasoning_mode": mode,
             "extracted_quantities": numbers[:10],
+            "computed_result": computed_math,
             "hypotheses": hypotheses,
             "best_hypothesis": best,
             "confidence": best["score"],
             "uncertainty": uncertainty,
         }
+
+    @staticmethod
+    def _evaluate_math_snippet(problem: str) -> Optional[float]:
+        """Safely evaluates an inline arithmetic expression (e.g. '500 - 350') if present."""
+        import ast
+        import operator
+        match = re.search(r"(\d+(?:\.\d+)?(?:\s*[-+*/]\s*\d+(?:\.\d+)?)+)", problem or "")
+        if not match:
+            return None
+        ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+        def _eval(node: ast.AST) -> float:
+            if isinstance(node, ast.Expression):
+                return _eval(node.body)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+                return float(node.value)
+            if isinstance(node, ast.BinOp) and type(node.op) in ops:
+                right = _eval(node.right)
+                if isinstance(node.op, ast.Div) and right == 0:
+                    raise ZeroDivisionError("division by zero")
+                return ops[type(node.op)](_eval(node.left), right)
+            raise ValueError("Unsupported AST node")
+        try:
+            tree = ast.parse(match.group(1), mode="eval")
+            return round(_eval(tree), 6)
+        except Exception:
+            return None
 
 
 reasoning_controller = ReasoningController()

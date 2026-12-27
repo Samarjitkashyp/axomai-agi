@@ -93,20 +93,38 @@ def run_sandboxed_python(
         return {"success": False, "error": str(exc), "outputs": [], "latencies_ms": []}
 
     req_json = json.dumps({"code": code, "func_name": func_name, "inputs": inputs})
+    if len(req_json.encode("utf-8")) > 131072:
+        return {"success": False, "error": "Sandbox input payload exceeds 128 KB limit", "outputs": [], "latencies_ms": []}
     minimal_env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
 
+    def _apply_posix_limits() -> None:
+        try:
+            import resource
+            cpu_lim = max(1, int(timeout_seconds) + 1)
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
+            resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+        except Exception:
+            pass
+
     try:
+        run_kwargs: Dict[str, Any] = {
+            "input": req_json,
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout_seconds,
+            "env": minimal_env,
+        }
+        if os.name == "posix":
+            run_kwargs["preexec_fn"] = _apply_posix_limits
         proc = subprocess.run(
             [sys.executable, "-I", "-c", _SUBPROCESS_HARNESS],
-            input=req_json,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            env=minimal_env,
+            **run_kwargs,
         )
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or f"Exit code {proc.returncode}").strip()
             return {"success": False, "error": err[:300], "outputs": [], "latencies_ms": []}
+        if len(proc.stdout.encode("utf-8")) > 65536:
+            return {"success": False, "error": "Sandbox output exceeds 64 KB limit", "outputs": [], "latencies_ms": []}
         return json.loads(proc.stdout.strip())
     except subprocess.TimeoutExpired:
         return {"success": False, "error": f"Sandbox execution timed out after {timeout_seconds}s", "outputs": [], "latencies_ms": []}

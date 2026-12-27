@@ -644,17 +644,27 @@ def stream_master_orchestrator(req: MasterRequest, _: None = Depends(_require_ap
 @router.post("/execute-action", dependencies=[Depends(_require_api_key)])
 def execute_natural_language_action(
     req: ActionExecutionRequest,
+    x_api_key: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
     _: None = Depends(_require_api_key),
 ):
     """
     Safe Natural Language Action Approval Gate.
     Executes or cancels an update proposal that was held pending user consent.
+    Derives approved_by server-side from the authenticated credential rather than trusting client input.
     """
+    import hashlib
+    raw_cred = x_api_key or authorization or ""
+    principal = (
+        f"api_principal_{hashlib.sha256(raw_cred.encode('utf-8')).hexdigest()[:12]}"
+        if raw_cred
+        else "local_dev_operator"
+    )
     res = db_connector.execute_approved_action(
         req.action_id,
         approved=req.approved,
         expected_sql_hash=req.expected_sql_hash,
-        approved_by=req.approved_by,
+        approved_by=principal,
     )
     return res
 

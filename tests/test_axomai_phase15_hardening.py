@@ -69,7 +69,7 @@ class TestAxomAIPhase15Hardening(unittest.TestCase):
     def test_chronos_cron_parser_and_error_status(self) -> None:
         now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
         self.assertEqual(int((TaskScheduler._compute_next_run("*/15 * * * *", now) - now).total_seconds()), 900)
-        self.assertEqual(int((TaskScheduler._compute_next_run("0 */4 * * *", now) - now).total_seconds()), 14400)
+        self.assertEqual(int((TaskScheduler._compute_next_run("0 */4 * * *", now) - now).total_seconds()), 7200)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             sched = TaskScheduler()

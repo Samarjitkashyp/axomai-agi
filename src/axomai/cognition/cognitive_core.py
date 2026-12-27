@@ -72,26 +72,32 @@ class CognitiveCore:
             context={"evidence": active_signals},
         )
 
-        # 4. Closed-Loop Autonomous Capability Acquisition Across Strategic Goals
+        should_execute = (
+            metacognitive_assessment.get("recommended_policy") == "PROCEED_AUTONOMOUSLY"
+            and metacognitive_assessment.get("should_execute_autonomously") is True
+        )
+
+        # 4. Closed-Loop Autonomous Capability Acquisition (gated by Metacognitive policy & auto_execute)
         import re
         acquired_tools = []
-        for goal in strategic_goals:
-            goal_id = goal.get("goal_id", "gen")
-            goal_title = goal.get("title", "")
-            clean_name = re.sub(r'[^a-zA-Z0-9_]', '_', goal_title.lower()[:24]).strip('_')
-            tool_name = f"tool_{clean_name}" if clean_name else f"tool_{goal_id}"
+        if auto_execute_top_mission and should_execute:
+            for goal in strategic_goals:
+                goal_id = goal.get("goal_id", "gen")
+                goal_title = goal.get("title", "")
+                clean_name = re.sub(r'[^a-zA-Z0-9_]', '_', goal_title.lower()[:24]).strip('_')
+                tool_name = f"tool_{clean_name}" if clean_name else f"tool_{goal_id}"
 
-            # If the required domain capability is not in the active registry, autonomously synthesize it
-            if not self.capability_registry.has_capability(tool_name):
-                acq_res = self.acquisition_engine.synthesize_and_acquire_for_goal({
-                    "goal_id": goal_id,
-                    "title": goal_title,
-                    "tool_name": tool_name,
-                    "target_agent": goal.get("target_agent", "z4"),
-                    "action_directive": goal.get("action_directive", goal_title)
-                })
-                if acq_res.get("status") == "CAPABILITY_ACQUIRED_AND_OPERATIONAL":
-                    acquired_tools.append(acq_res)
+                # If the required domain capability is not in the active registry, autonomously synthesize it
+                if not self.capability_registry.has_capability(tool_name):
+                    acq_res = self.acquisition_engine.synthesize_and_acquire_for_goal({
+                        "goal_id": goal_id,
+                        "title": goal_title,
+                        "tool_name": tool_name,
+                        "target_agent": goal.get("target_agent", "z4"),
+                        "action_directive": goal.get("action_directive", goal_title)
+                    })
+                    if acq_res.get("status") == "CAPABILITY_ACQUIRED_AND_OPERATIONAL":
+                        acquired_tools.append(acq_res)
 
         # 4b. World Model 2.0: Counterfactual Branch Simulation across top candidates
         counterfactual_eval = None
@@ -112,10 +118,6 @@ class CognitiveCore:
 
         # 5. Autonomous Mission Dispatch & Chained Execution Loop (fail-closed Metacognitive gate)
         executed_mission = None
-        should_execute = (
-            metacognitive_assessment.get("recommended_policy") == "PROCEED_AUTONOMOUSLY"
-            and metacognitive_assessment.get("should_execute_autonomously") is True
-        )
         if strategic_goals and auto_execute_top_mission and should_execute:
             top_goal = strategic_goals[0]
             try:

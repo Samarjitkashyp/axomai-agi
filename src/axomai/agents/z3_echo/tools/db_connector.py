@@ -115,10 +115,25 @@ class DatabaseConnector:
                 sql TEXT NOT NULL,
                 sql_hash TEXT NOT NULL,
                 expires_at REAL NOT NULL,
-                proposal_json TEXT NOT NULL
+                proposal_json TEXT NOT NULL,
+                user_id TEXT,
+                task_id TEXT,
+                status TEXT DEFAULT 'PENDING',
+                approved_by TEXT,
+                approved_at REAL
             )
             """
         )
+        existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(pending_approvals)").fetchall()}
+        for col, col_def in [
+            ("user_id", "TEXT"),
+            ("task_id", "TEXT"),
+            ("status", "TEXT DEFAULT 'PENDING'"),
+            ("approved_by", "TEXT"),
+            ("approved_at", "REAL"),
+        ]:
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE pending_approvals ADD COLUMN {col} {col_def}")
         conn.commit()
         conn.close()
 
@@ -126,33 +141,62 @@ class DatabaseConnector:
         self.pending_actions[action_id] = entry
         conn = sqlite3.connect(self.demo_db_path)
         conn.execute(
-            "INSERT OR REPLACE INTO pending_approvals(action_id, sql, sql_hash, expires_at, proposal_json) VALUES (?, ?, ?, ?, ?)",
-            (action_id, entry["sql"], entry["sql_hash"], float(entry["expires_at"]), json.dumps(entry["proposal"])),
+            """
+            INSERT OR REPLACE INTO pending_approvals(
+                action_id, sql, sql_hash, expires_at, proposal_json, user_id, task_id, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
+            """,
+            (
+                action_id,
+                entry["sql"],
+                entry["sql_hash"],
+                float(entry["expires_at"]),
+                json.dumps(entry["proposal"]),
+                entry.get("user_id"),
+                entry.get("task_id"),
+            ),
         )
         conn.commit()
         conn.close()
 
-    def _pop_pending_action(self, action_id: str) -> Optional[Dict[str, Any]]:
-        if action_id in self.pending_actions:
-            entry = self.pending_actions.pop(action_id)
-        else:
-            entry = None
+    def _get_pending_action(self, action_id: str) -> Optional[Dict[str, Any]]:
         conn = sqlite3.connect(self.demo_db_path)
         row = conn.execute(
-            "SELECT sql, sql_hash, expires_at, proposal_json FROM pending_approvals WHERE action_id = ?",
+            "SELECT sql, sql_hash, expires_at, proposal_json, user_id, task_id FROM pending_approvals WHERE action_id = ? AND COALESCE(status, 'PENDING') = 'PENDING'",
             (action_id,),
         ).fetchone()
-        if row:
-            conn.execute("DELETE FROM pending_approvals WHERE action_id = ?", (action_id,))
-            conn.commit()
-            if entry is None:
-                entry = {
-                    "sql": row[0],
-                    "sql_hash": row[1],
-                    "expires_at": float(row[2]),
-                    "proposal": json.loads(row[3]),
-                }
         conn.close()
+        if row:
+            return {
+                "sql": row[0],
+                "sql_hash": row[1],
+                "expires_at": float(row[2]),
+                "proposal": json.loads(row[3]),
+                "user_id": row[4],
+                "task_id": row[5],
+            }
+        return self.pending_actions.get(action_id)
+
+    def _claim_pending_action(self, action_id: str, expected_sql_hash: Optional[str] = None) -> bool:
+        """Atomically claims/consumes a pending approval token so concurrent workers cannot double-execute."""
+        self.pending_actions.pop(action_id, None)
+        conn = sqlite3.connect(self.demo_db_path)
+        if expected_sql_hash is not None:
+            cur = conn.execute(
+                "DELETE FROM pending_approvals WHERE action_id = ? AND sql_hash = ?",
+                (action_id, expected_sql_hash),
+            )
+        else:
+            cur = conn.execute("DELETE FROM pending_approvals WHERE action_id = ?", (action_id,))
+        claimed = cur.rowcount == 1
+        conn.commit()
+        conn.close()
+        return claimed
+
+    def _pop_pending_action(self, action_id: str) -> Optional[Dict[str, Any]]:
+        entry = self._get_pending_action(action_id)
+        if entry is not None:
+            self._claim_pending_action(action_id)
         return entry
 
     def get_relational_tables(self) -> Dict[str, pd.DataFrame]:
@@ -214,11 +258,18 @@ class DatabaseConnector:
 
         # Check for Product price change
         if "price" in q_lower or "cogs" in q_lower or "product" in q_lower:
-            # Find price value
+            # Find price value (never invent a silent default price)
             price_match = re.search(r'(?:to|by|is|=)\s*₹?\s*(\d+(?:\.\d+)?)', query, re.IGNORECASE)
-            new_price = float(price_match.group(1)) if price_match else 55000.0
+            if not price_match:
+                return {
+                    "action_type": "CLARIFICATION_REQUIRED",
+                    "status": "MISSING_PRICE",
+                    "requires_approval": False,
+                    "message": "Explicit numeric price is required; refusing to assume a default price.",
+                }
+            new_price = float(price_match.group(1))
 
-            # Match product name
+            # Match product name explicitly (never silently pick products[0])
             conn = sqlite3.connect(self.demo_db_path)
             cur = conn.cursor()
             cur.execute("SELECT product_id, product_name, category, unit_price FROM products;")
@@ -227,11 +278,16 @@ class DatabaseConnector:
 
             target_prod = None
             for p in products:
-                if any(w in p[1].lower() for w in q_lower.split()):
+                if any(w in p[1].lower() for w in q_lower.split() if len(w) > 2):
                     target_prod = p
                     break
-            if not target_prod and products:
-                target_prod = products[0]  # default to first product if not specified
+            if not target_prod:
+                return {
+                    "action_type": "CLARIFICATION_REQUIRED",
+                    "status": "AMBIGUOUS_PRODUCT",
+                    "requires_approval": False,
+                    "message": "Target product could not be uniquely identified; please specify the exact product name.",
+                }
 
             if target_prod:
                 pid, pname, pcat, old_price = target_prod
@@ -273,11 +329,25 @@ class DatabaseConnector:
 
         # Check for Customer discount or region update
         if "discount" in q_lower or "tier" in q_lower or "customer" in q_lower or "region" in q_lower:
+            pct_match = re.search(r'(\d+(?:\.\d+)?)\s*%', query)
+            if not pct_match:
+                return {
+                    "action_type": "CLARIFICATION_REQUIRED",
+                    "status": "MISSING_DISCOUNT",
+                    "requires_approval": False,
+                    "message": "Explicit discount percentage (0-100%) is required; refusing to assume a default.",
+                }
+            new_pct = float(pct_match.group(1))
+            if not (0.0 <= new_pct <= 100.0):
+                return {
+                    "action_type": "CLARIFICATION_REQUIRED",
+                    "status": "INVALID_DISCOUNT",
+                    "requires_approval": False,
+                    "message": "Discount percentage must be between 0 and 100.",
+                }
+
             conn = sqlite3.connect(self.demo_db_path)
             cur = conn.cursor()
-
-            pct_match = re.search(r'(\d+(?:\.\d+)?)\s*%', query)
-            new_pct = float(pct_match.group(1)) if pct_match else 15.0
 
             tier_filter = "Enterprise VIP"
             if "mid-market" in q_lower:
@@ -340,11 +410,12 @@ class DatabaseConnector:
         """Executes or rejects a pending action with fail-closed approval, TTL, mandatory SQL hash, and exact row-count checks."""
         import time
 
-        action_data = self._pop_pending_action(action_id)
+        action_data = self._get_pending_action(action_id)
         if action_data is None:
             return {"success": False, "message": "Action token not found or already executed."}
 
         if not approved:
+            self._claim_pending_action(action_id)
             return {
                 "success": True,
                 "status": "REJECTED",
@@ -353,12 +424,16 @@ class DatabaseConnector:
 
         expires_at = action_data.get("expires_at")
         if expires_at is not None and time.time() > float(expires_at):
+            self._claim_pending_action(action_id)
             return {"success": False, "status": "EXPIRED", "message": f"Action {action_id} approval expired."}
 
         if not expected_sql_hash:
             return {"success": False, "status": "HASH_REQUIRED", "message": "Mandatory expected_sql_hash is required."}
         if action_data.get("sql_hash") != expected_sql_hash:
             return {"success": False, "status": "HASH_MISMATCH", "message": "SQL hash verification failed."}
+
+        if not self._claim_pending_action(action_id, expected_sql_hash=expected_sql_hash):
+            return {"success": False, "status": "ALREADY_CLAIMED", "message": "Action token already consumed concurrently."}
 
         sql = action_data["sql"]
         proposal = action_data["proposal"]

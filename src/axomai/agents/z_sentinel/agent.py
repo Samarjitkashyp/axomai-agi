@@ -169,23 +169,22 @@ class ZSentinelAgent:
                 if healing_info.get("action") == "AUTONOMOUS_CORRECTION_APPLIED":
                     grounding_res["verdict"] = "HEALED_REAUDITED"
 
-        # 4. Construct Multi-Hop Verification Audit Structure (compatible with UI)
+        # 4. Construct Multi-Hop Verification Audit Structure (honest, never fabricate claims)
         verified_claims = grounding_res.get("verified_claims", [])
-        if not verified_claims:
-            verified_claims = [{
-                "entity": "System Response Grounding",
-                "claim": "All statements and metrics cross-verified against context sources.",
-                "status": "VERIFIED_HIGH_CONFIDENCE",
-                "confidence_score": grounding_res["grounding_score"],
-                "verification_source": "Z Sentinel Quality Engine"
-            }]
+        is_grounded = bool(grounding_res.get("is_grounded", False))
+        if not is_grounded:
+            security_status = "UNVERIFIED_CONTENT"
+        elif pii_matches:
+            security_status = "PII_REDACTED_COMPLIANT"
+        else:
+            security_status = "COMPLIANT_AND_SECURE"
 
         verification_audit = {
             "consensus_score": int(grounding_res["grounding_score"]),
             "verified_claims": verified_claims,
             "pii_redactions_count": len(pii_matches),
             "self_healed": healed,
-            "security_status": "COMPLIANT_AND_SECURE",
+            "security_status": security_status,
             "auditor": "Z Sentinel"
         }
 
@@ -195,7 +194,7 @@ class ZSentinelAgent:
             "grounding_score": grounding_res["grounding_score"],
             "pii_count": len(pii_matches),
             "healed": healed,
-            "verdict": grounding_res["verdict"]
+            "verdict": grounding_res.get("verdict", "UNKNOWN")
         })
 
         return {

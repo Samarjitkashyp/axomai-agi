@@ -478,16 +478,14 @@ class SemanticGraphMemory:
 
         gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
         openai_key = os.getenv("OPENAI_API_KEY", "").strip()
-        active_model = "text-embedding-004" if gemini_key else ("text-embedding-3-small" if openai_key else "none")
-        if active_model == "none":
+        if not gemini_key and not openai_key:
             return None
 
-        cache_key = hashlib.sha256(f"{active_model}:{clean}".encode("utf-8")).hexdigest()
-        cached = self._get_cached_embedding(cache_key)
-        if cached is not None:
-            return cached
-
         if gemini_key:
+            gem_key = hashlib.sha256(f"text-embedding-004:{clean}".encode("utf-8")).hexdigest()
+            cached = self._get_cached_embedding(gem_key)
+            if cached is not None:
+                return cached
             try:
                 from google import genai
                 client = genai.Client(api_key=gemini_key)
@@ -495,18 +493,22 @@ class SemanticGraphMemory:
                 vals = resp.embeddings[0].values if getattr(resp, "embeddings", None) else None
                 if vals:
                     vec = list(vals)
-                    self._save_cached_embedding(cache_key, "text-embedding-004", vec)
+                    self._save_cached_embedding(gem_key, "text-embedding-004", vec)
                     return vec
             except Exception:
                 pass
         if openai_key:
+            oai_key = hashlib.sha256(f"text-embedding-3-small:{clean}".encode("utf-8")).hexdigest()
+            cached = self._get_cached_embedding(oai_key)
+            if cached is not None:
+                return cached
             try:
                 from openai import OpenAI
                 client = OpenAI(api_key=openai_key, timeout=5.0)
                 resp = client.embeddings.create(model="text-embedding-3-small", input=clean)
                 if resp.data:
                     vec = list(resp.data[0].embedding)
-                    self._save_cached_embedding(cache_key, "text-embedding-3-small", vec)
+                    self._save_cached_embedding(oai_key, "text-embedding-3-small", vec)
                     return vec
             except Exception:
                 pass

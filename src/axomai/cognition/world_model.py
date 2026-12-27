@@ -214,14 +214,15 @@ class WorldModel:
     ) -> Dict[str, Any]:
         """Records a persistent timestamped metric with finite validation and per-metric retention (max 500 rows)."""
         val = float(value)
-        if not math.isfinite(val):
-            return {"metric": metric_name, "persisted": False, "error": "Non-finite metric value rejected"}
+        unc = float(uncertainty)
         now = float(timestamp) if timestamp is not None else time.time()
+        if not math.isfinite(val) or not math.isfinite(now) or not math.isfinite(unc) or unc < 0.0:
+            return {"metric": metric_name, "persisted": False, "error": "Non-finite metric/timestamp or negative uncertainty rejected"}
         sample = {
             "timestamp": now,
-            "value": float(value),
+            "value": val,
             "source_ref": source_ref,
-            "uncertainty": float(uncertainty),
+            "uncertainty": unc,
         }
         persisted = False
         with self._lock:
@@ -252,7 +253,7 @@ class WorldModel:
         """
         if not math.isfinite(horizon_hours) or horizon_hours <= 0:
             return {"metric": metric_name, "forecast_available": False, "error": "horizon_hours must be finite and > 0"}
-        samples = self.metric_trajectories.get(metric_name, [])
+        samples = sorted(self.metric_trajectories.get(metric_name, []), key=lambda s: float(s["timestamp"]))
         if len(samples) < 2:
             return {
                 "metric": metric_name,

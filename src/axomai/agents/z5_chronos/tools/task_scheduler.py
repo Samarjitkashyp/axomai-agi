@@ -78,12 +78,16 @@ class TaskScheduler:
             pass
         return []
 
-    def _save_jobs(self, jobs: List[Dict[str, Any]]):
+    def _save_jobs(self, jobs: List[Dict[str, Any]]) -> None:
         try:
-            with open(self.jobs_file, "w", encoding="utf-8") as f:
+            self.jobs_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.jobs_file.with_suffix(".tmp")
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(jobs, f, indent=2)
-        except Exception:
-            pass
+            tmp_path.replace(self.jobs_file)
+        except Exception as exc:
+            logger.error("Failed to persist Chronos jobs to %s: %s", self.jobs_file, exc)
+            raise
 
     def list_jobs(self) -> List[Dict[str, Any]]:
         return self._load_jobs()
@@ -96,6 +100,8 @@ class TaskScheduler:
         action: str,
         cron_expression: str = "0 9 * * *",
     ) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        next_run_dt = self._compute_next_run(cron_expression, now)
         jobs = self._load_jobs()
         new_job = {
             "job_id": f"job_{uuid.uuid4().hex[:8]}",
@@ -106,25 +112,94 @@ class TaskScheduler:
             "action": action,
             "status": "ACTIVE",
             "last_run": "Never",
-            "next_run": (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+            "next_run": next_run_dt.isoformat(),
         }
         jobs.append(new_job)
         self._save_jobs(jobs)
         return new_job
 
     @staticmethod
-    def _compute_next_run(cron_expression: str, now: datetime) -> datetime:
-        """Computes next run datetime from standard 5-field cron (supports */N min/hr, daily, weekly)."""
+    def _parse_cron_field(field: str, min_val: int, max_val: int, wrap_seven_to_zero: bool = False) -> set[int]:
+        values: set[int] = set()
+        for part in field.split(","):
+            part = part.strip()
+            if not part:
+                raise ValueError(f"Empty cron token in '{field}'")
+            step = 1
+            if "/" in part:
+                base, step_str = part.split("/", 1)
+                if not step_str.isdigit() or int(step_str) <= 0:
+                    raise ValueError(f"Invalid cron step '{part}'")
+                step = int(step_str)
+            else:
+                base = part
+            if base == "*":
+                start, end = min_val, max_val
+            elif "-" in base:
+                s_str, e_str = base.split("-", 1)
+                if not (s_str.isdigit() and e_str.isdigit()):
+                    raise ValueError(f"Invalid cron range '{part}'")
+                start, end = int(s_str), int(e_str)
+            elif base.isdigit():
+                val = int(base)
+                if wrap_seven_to_zero and val == 7:
+                    val = 0
+                if val < min_val or val > max_val:
+                    raise ValueError(f"Cron value {val} out of bounds [{min_val}, {max_val}]")
+                values.add(val)
+                continue
+            else:
+                raise ValueError(f"Invalid cron token '{part}'")
+            if start < min_val or end > max_val or start > end:
+                raise ValueError(f"Cron range [{start}, {end}] out of bounds [{min_val}, {max_val}]")
+            for v in range(start, end + 1, step):
+                values.add(0 if (wrap_seven_to_zero and v == 7) else v)
+        if not values:
+            raise ValueError(f"Empty cron field '{field}'")
+        return values
+
+    @classmethod
+    def _compute_next_run(cls, cron_expression: str, now: datetime) -> datetime:
+        """Computes the exact next UTC wall-clock run datetime for a standard 5-field cron expression."""
         parts = (cron_expression or "").strip().split()
-        if len(parts) == 5:
-            minute_f, hour_f, _dom, _mon, dow_f = parts
-            if minute_f.startswith("*/") and minute_f[2:].isdigit():
-                return now + timedelta(minutes=max(1, int(minute_f[2:])))
-            if hour_f.startswith("*/") and hour_f[2:].isdigit():
-                return now + timedelta(hours=max(1, int(hour_f[2:])))
-            if dow_f != "*":
-                return now + timedelta(days=7)
-        return now + timedelta(hours=24)
+        if len(parts) != 5:
+            raise ValueError(f"Invalid 5-field cron expression: '{cron_expression}'")
+        minutes = cls._parse_cron_field(parts[0], 0, 59)
+        hours = cls._parse_cron_field(parts[1], 0, 23)
+        doms = cls._parse_cron_field(parts[2], 1, 31)
+        months = cls._parse_cron_field(parts[3], 1, 12)
+        dows = cls._parse_cron_field(parts[4], 0, 7, wrap_seven_to_zero=True)
+        dom_star = parts[2] == "*"
+        dow_star = parts[4] == "*"
+
+        base = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        candidate = base.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        limit = candidate + timedelta(days=366)
+        while candidate <= limit:
+            if candidate.month not in months:
+                # Jump to 1st of next month
+                if candidate.month == 12:
+                    candidate = candidate.replace(year=candidate.year + 1, month=1, day=1, hour=0, minute=0)
+                else:
+                    candidate = candidate.replace(month=candidate.month + 1, day=1, hour=0, minute=0)
+                continue
+            cron_dow = (candidate.weekday() + 1) % 7
+            day_match = (
+                (candidate.day in doms and cron_dow in dows)
+                if (dom_star or dow_star)
+                else (candidate.day in doms or cron_dow in dows)
+            )
+            if not day_match:
+                candidate = (candidate + timedelta(days=1)).replace(hour=0, minute=0)
+                continue
+            if candidate.hour not in hours:
+                candidate = (candidate + timedelta(hours=1)).replace(minute=0)
+                continue
+            if candidate.minute not in minutes:
+                candidate = candidate + timedelta(minutes=1)
+                continue
+            return candidate
+        raise ValueError(f"No matching run found within 366 days for cron '{cron_expression}'")
 
     def _execute_job_action(self, job: Dict[str, Any]) -> Dict[str, Any]:
         """Runs registered orchestrator executor if present and annotates job metadata."""
@@ -159,8 +234,13 @@ class TaskScheduler:
                 if j["job_id"] == job_id:
                     exec_mode = target_job.get("execution_mode", "SCHEDULE_UPDATED")
                     j["last_run"] = now.isoformat()
-                    j["next_run"] = self._compute_next_run(j.get("cron_expression", ""), now).isoformat()
-                    j["status"] = "FAILED" if exec_mode == "ORCHESTRATOR_ERROR" else "COMPLETED_SUCCESSFULLY"
+                    j["next_run"] = self._compute_next_run(j.get("cron_expression", "0 9 * * *"), now).isoformat()
+                    if exec_mode == "ORCHESTRATOR_ERROR":
+                        j["status"] = "FAILED"
+                    elif exec_mode == "SCHEDULE_UPDATED":
+                        j["status"] = "SCHEDULE_UPDATED"
+                    else:
+                        j["status"] = "COMPLETED_SUCCESSFULLY"
                     j["execution_mode"] = exec_mode
                     if "last_result_preview" in target_job:
                         j["last_result_preview"] = target_job["last_result_preview"]

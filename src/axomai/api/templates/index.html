@@ -1137,21 +1137,34 @@
             if (badgeEl && event.task_type) {
               badgeEl.textContent = event.task_type.replace(/_/g, ' ');
             }
+            if (event.agent) {
+              appendTimelineStep(responseCardId, 'agent', `Routed to ${event.agent}`, event.task_type || '');
+            }
+          } else if (evType === 'agent') {
+            const agentName = event.agent || event.name || 'Agent';
+            const agentMsg = event.message || event.thought || event.task || event.status || 'Active';
+            appendTimelineStep(responseCardId, 'agent', `${agentName}: ${agentMsg}`, event.stage || '');
           } else if (evType === 'sentinel_audit') {
             const badgeEl = document.getElementById(`${responseCardId}-badge`);
             const audit = event.audit || event.verification_audit || event;
+            const isSafe = audit.is_safe !== false && audit.security_status !== 'BLOCKED';
             if (badgeEl) {
-              const isSafe = audit.is_safe !== false && audit.security_status !== 'BLOCKED';
               badgeEl.textContent = isSafe ? 'Z Sentinel Verified' : 'Z Sentinel Flagged';
               badgeEl.className = isSafe
                 ? 'text-[10px] text-emerald-400 font-medium'
                 : 'text-[10px] text-amber-400 font-medium';
             }
-          } else if (evType === 'status' && event.message && !fullAnswer) {
-            const body = document.getElementById(`${responseCardId}-body`);
-            if (body) {
-              body.innerHTML = `<span class="text-sky-400 font-medium flex items-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> ${escapeHtml(event.message)}</span>`;
-              lucide.createIcons();
+            const auditDetail = audit.security_status || (audit.consensus_score !== undefined ? `Consensus ${audit.consensus_score}%` : '');
+            appendTimelineStep(responseCardId, 'sentinel_audit', isSafe ? 'Z Sentinel Verified' : 'Z Sentinel Flagged', auditDetail);
+          } else if (evType === 'status' && (event.message || event.stage)) {
+            const statusText = event.message || event.stage;
+            appendTimelineStep(responseCardId, 'status', statusText, event.stage || '');
+            if (!fullAnswer) {
+              const body = document.getElementById(`${responseCardId}-body`);
+              if (body) {
+                body.innerHTML = `<span class="text-sky-400 font-medium flex items-center gap-2"><i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> ${escapeHtml(statusText)}</span>`;
+                lucide.createIcons();
+              }
             }
           } else if (evType === 'token' && event.content) {
             fullAnswer += event.content;
@@ -1160,7 +1173,13 @@
             fullAnswer = event.answer || event.content || fullAnswer;
             updateAssistantContent(responseCardId, fullAnswer);
           } else if (evType === 'error' && event.error) {
+            appendTimelineStep(responseCardId, 'error', event.error);
             updateAssistantContent(responseCardId, `**Notice:** ${event.error}`);
+          }
+
+          const approvalPayload = extractApprovalPayload(event);
+          if (approvalPayload) {
+            renderHitlApprovalCard(responseCardId, approvalPayload);
           }
         } catch (_) {}
       };
@@ -1300,11 +1319,22 @@
             </div>
             <div id="${id}-badge" class="text-[10px] text-slate-400 font-medium">Verified Response</div>
           </div>
+          <details id="${id}-timeline" class="hidden rounded-xl border border-slate-700/60 bg-slate-900/50 text-xs" open>
+            <summary class="cursor-pointer select-none px-3 py-2 flex items-center justify-between text-slate-300 hover:text-white font-medium">
+              <span class="flex items-center gap-2">
+                <i data-lucide="activity" class="w-3.5 h-3.5 text-sky-400"></i>
+                <span>Live Agent-Thought Timeline</span>
+              </span>
+              <span id="${id}-timeline-count" class="text-[10px] font-mono text-slate-400">0 steps</span>
+            </summary>
+            <div id="${id}-timeline-steps" class="px-3 pb-2.5 pt-1.5 space-y-1.5 border-t border-slate-800/80 max-h-48 overflow-y-auto"></div>
+          </details>
           <div class="markdown-body font-sans text-sm leading-relaxed" id="${id}-body">
             <span class="text-slate-400 font-medium flex items-center gap-2">
               <i data-lucide="loader-2" class="w-4 h-4 animate-spin text-sky-400"></i> Processing instruction...
             </span>
           </div>
+          <div id="${id}-hitl-slot" class="hidden space-y-2"></div>
           <div id="${id}-actions" class="hidden pt-2 border-t border-slate-700/40 flex flex-wrap items-center gap-2">
             <button type="button" onclick="copyAssistantMessage('${id}', this)" class="px-2.5 py-1 rounded-lg border border-slate-700 hover:border-slate-500 bg-slate-800/70 hover:bg-slate-800 text-[11px] text-slate-300 hover:text-white flex items-center gap-1.5 transition-colors">
               <i data-lucide="copy" class="w-3.5 h-3.5 text-slate-400"></i>
@@ -1330,6 +1360,148 @@
       container.appendChild(div);
       container.scrollTop = container.scrollHeight;
       lucide.createIcons();
+    }
+
+    function appendTimelineStep(cardId, stepType, message, detail = '') {
+      const timeline = document.getElementById(`${cardId}-timeline`);
+      const stepsEl = document.getElementById(`${cardId}-timeline-steps`);
+      const countEl = document.getElementById(`${cardId}-timeline-count`);
+      if (!timeline || !stepsEl) return;
+
+      timeline.classList.remove('hidden');
+
+      const badgeStyles = {
+        status: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+        agent: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
+        sentinel_audit: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        error: 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+      };
+      const badgeClass = badgeStyles[stepType] || 'bg-slate-700/50 text-slate-300 border-slate-600';
+
+      const stepDiv = document.createElement('div');
+      stepDiv.className = 'flex items-start gap-2 text-[11px] leading-snug text-slate-300';
+      const detailHtml = detail
+        ? `<span class="text-[10px] font-mono text-slate-500 ml-1">(${escapeHtml(detail)})</span>`
+        : '';
+      stepDiv.innerHTML = `
+        <span class="shrink-0 px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase ${badgeClass}">${escapeHtml(stepType)}</span>
+        <span class="flex-1 break-words">${escapeHtml(message)}${detailHtml}</span>
+      `;
+      stepsEl.appendChild(stepDiv);
+      stepsEl.scrollTop = stepsEl.scrollHeight;
+
+      if (countEl) {
+        const count = stepsEl.children.length;
+        countEl.textContent = `${count} ${count === 1 ? 'step' : 'steps'}`;
+      }
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    function extractApprovalPayload(event) {
+      if (!event || typeof event !== 'object') return null;
+      const candidates = [event, event.proposal, event.action, event.data];
+      for (const item of candidates) {
+        if (item && typeof item === 'object' && item.requires_approval && item.action_id && item.sql_hash) {
+          return item;
+        }
+      }
+      return null;
+    }
+
+    function renderHitlApprovalCard(cardId, proposal) {
+      const slot = document.getElementById(`${cardId}-hitl-slot`);
+      if (!slot || !proposal || !proposal.action_id || !proposal.sql_hash) return;
+
+      const safeDomId = `${cardId}-hitl-${String(proposal.action_id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      if (document.getElementById(safeDomId)) return;
+
+      slot.classList.remove('hidden');
+
+      const card = document.createElement('div');
+      card.id = safeDomId;
+      card.className = 'rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5 text-xs';
+
+      const desc = escapeHtml(proposal.description || 'Pending database/action mutation requires your approval.');
+      const actionType = escapeHtml(proposal.action_type || 'ACTION_APPROVAL');
+      const sqlBlock = proposal.sql
+        ? `<pre class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] font-mono text-amber-200 overflow-x-auto whitespace-pre-wrap">${escapeHtml(proposal.sql)}</pre>`
+        : '';
+
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-semibold text-amber-300">
+            <i data-lucide="shield-alert" class="w-4 h-4 text-amber-400"></i>
+            <span>HITL Approval Required • ${actionType}</span>
+          </div>
+          <span class="text-[10px] font-mono text-slate-400">${escapeHtml(proposal.action_id)}</span>
+        </div>
+        <div class="text-slate-200">${desc}</div>
+        ${sqlBlock}
+        <div class="text-[10px] font-mono text-slate-400 break-all">sql_hash: ${escapeHtml(proposal.sql_hash)}</div>
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <button type="button" data-hitl-btn="approve" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] transition-colors">
+            Approve & Execute
+          </button>
+          <button type="button" data-hitl-btn="reject" class="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white font-semibold text-[11px] transition-colors">
+            Reject
+          </button>
+          <span id="${safeDomId}-status" class="text-[11px] font-medium text-slate-300 ml-1"></span>
+        </div>
+      `;
+
+      const approveBtn = card.querySelector('[data-hitl-btn="approve"]');
+      const rejectBtn = card.querySelector('[data-hitl-btn="reject"]');
+      if (approveBtn) {
+        approveBtn.addEventListener('click', () => submitHitlAction(cardId, safeDomId, proposal.action_id, proposal.sql_hash, true));
+      }
+      if (rejectBtn) {
+        rejectBtn.addEventListener('click', () => submitHitlAction(cardId, safeDomId, proposal.action_id, proposal.sql_hash, false));
+      }
+
+      slot.appendChild(card);
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    async function submitHitlAction(cardId, cardDomId, actionId, sqlHash, approved) {
+      const card = document.getElementById(cardDomId);
+      const statusEl = document.getElementById(`${cardDomId}-status`);
+      if (!card || !statusEl) return;
+
+      const buttons = card.querySelectorAll('button[data-hitl-btn]');
+      buttons.forEach(btn => {
+        btn.disabled = true;
+        btn.classList.add('opacity-50', 'cursor-not-allowed');
+      });
+      statusEl.textContent = approved ? 'Executing...' : 'Rejecting...';
+
+      try {
+        const res = await fetch('/api/execute-action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action_id: actionId,
+            approved: Boolean(approved),
+            expected_sql_hash: sqlHash
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        const resultLabel = data.status || (approved ? 'EXECUTED' : 'REJECTED');
+        statusEl.textContent = `${resultLabel}${data.message ? ': ' + data.message : ''}`;
+        statusEl.className = approved
+          ? 'text-[11px] font-semibold text-emerald-300 ml-1'
+          : 'text-[11px] font-semibold text-rose-300 ml-1';
+        appendTimelineStep(cardId, 'status', `HITL ${approved ? 'Approved' : 'Rejected'} (${actionId})`, resultLabel);
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+        statusEl.className = 'text-[11px] font-semibold text-rose-400 ml-1';
+        buttons.forEach(btn => {
+          btn.disabled = false;
+          btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        });
+      }
     }
 
     function updateAssistantContent(id, text) {

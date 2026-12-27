@@ -29,18 +29,9 @@ class GoalGenerator:
         # If no explicit signals provided, activate perception radar to scan environment live!
         active_signals = signals if signals is not None else self.radar.scan_environment()
 
-        # Fallback if radar returned clean environment with no alerts
+        # Return cleanly when no environmental signals are detected
         if not active_signals:
-            active_signals = [
-                {
-                    "domain": "global_supply_chain",
-                    "indicator": "Multimodal Freight Volatility",
-                    "value": -3.5,
-                    "unit": "%",
-                    "severity": "ELEVATED",
-                    "message": "Global container dwell times and freight rates rose across primary maritime corridors."
-                }
-            ]
+            return []
 
         # Formulate goals through deliberative cognitive goal formation
         deliberated_goals = cognitive_goal_formation.deliberate_and_formulate_goals(active_signals)

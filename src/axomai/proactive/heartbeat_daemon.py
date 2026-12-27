@@ -26,12 +26,7 @@ class HeartbeatDaemon:
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self.pulse_history: List[Dict[str, Any]] = []
-        self.inner_monologue_stream: List[str] = [
-            "Autonomous radar initialized: Monitoring Brahmaputra hydrology and NE logistics corridors.",
-            "Analyzing multi-hop supply lines: Changsari buffer stock verified at 94% capacity.",
-            "Commodity futures radar: Tea auctions in Guwahati synchronized with European import tariffs.",
-            "Watchdog perimeter secure: Zero rogue anomalies detected across all active agents."
-        ]
+        self.inner_monologue_stream: List[str] = []
 
     def start_daemon(self, tick_interval_seconds: float = 60.0) -> bool:
         """
@@ -78,6 +73,51 @@ class HeartbeatDaemon:
                 with self._lock:
                     self.inner_monologue_stream.append(f"Heartbeat recovery warning: {str(e)}")
 
+    def _collect_live_telemetry(self) -> Dict[str, Any]:
+        """Collects live telemetry metrics from WorldModel and PredictionEngine."""
+        world_telemetry: Dict[str, Any] = {
+            "total_entities_modeled": 0,
+            "tracked_trajectories_count": 0,
+            "tracked_trajectories": [],
+        }
+        try:
+            from axomai.cognition.world_model import world_model
+            snapshot = world_model.get_world_snapshot() or {}
+            trajectories = snapshot.get("tracked_trajectories") or []
+            world_telemetry = {
+                "total_entities_modeled": int(snapshot.get("total_entities_modeled", 0)),
+                "tracked_trajectories_count": len(trajectories),
+                "tracked_trajectories": list(trajectories),
+                "last_updated": snapshot.get("last_updated"),
+            }
+        except Exception as exc:
+            logger.warning("Failed collecting WorldModel telemetry during heartbeat pulse: %s", exc)
+
+        prediction_telemetry: Dict[str, Any] = {
+            "total_lifetime_predictions": 0,
+            "evaluated_count": 0,
+            "pending_count": 0,
+            "empirical_accuracy_pct": 0.0,
+            "average_brier_score": 0.0,
+        }
+        try:
+            from axomai.learning.prediction_engine import prediction_engine
+            perf = prediction_engine.get_empirical_performance() or {}
+            prediction_telemetry = {
+                "total_lifetime_predictions": int(perf.get("total_lifetime_predictions", 0)),
+                "evaluated_count": int(perf.get("evaluated_count", 0)),
+                "pending_count": int(perf.get("pending_count", 0)),
+                "empirical_accuracy_pct": float(perf.get("empirical_accuracy_pct", 0.0)),
+                "average_brier_score": float(perf.get("average_brier_score", 0.0)),
+            }
+        except Exception as exc:
+            logger.warning("Failed collecting PredictionEngine telemetry during heartbeat pulse: %s", exc)
+
+        return {
+            "world_model": world_telemetry,
+            "prediction_engine": prediction_telemetry,
+        }
+
     def trigger_pulse(self, custom_signals: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """
         Executes a single autonomous cognitive heartbeat cycle across Cognitive Core.
@@ -107,14 +147,18 @@ class HeartbeatDaemon:
             except Exception as exc:
                 logger.warning("Subconscious consolidation failed during heartbeat pulse: %s", exc)
 
-        # 2. Generate cinematic inner monologue insight
-        thoughts = [
-            f"Pulse #{current_pulse}: Scanned 22 autonomous agents, memory graph density nominal.",
-            f"Pulse #{current_pulse}: Deliberated {len(proactive_goals)} strategic goals via Cognitive Core.",
-            f"Pulse #{current_pulse}: World Model updated — temporal trendlines stable with zero drift anomalies.",
-            f"Pulse #{current_pulse}: All sovereign circuit breakers armed and operating at 100% integrity."
-        ]
-        chosen_thought = thoughts[(current_pulse - 1) % len(thoughts)]
+        # 2. Generate live telemetry pulse from WorldModel and PredictionEngine
+        live_telemetry = self._collect_live_telemetry()
+        wm_stats = live_telemetry["world_model"]
+        pe_stats = live_telemetry["prediction_engine"]
+        chosen_thought = (
+            f"Pulse #{current_pulse}: WorldModel={wm_stats['total_entities_modeled']} entities / "
+            f"{wm_stats['tracked_trajectories_count']} trajectories | "
+            f"PredictionEngine={pe_stats['total_lifetime_predictions']} total "
+            f"({pe_stats['pending_count']} pending, acc={pe_stats['empirical_accuracy_pct']:.1f}%, "
+            f"brier={pe_stats['average_brier_score']:.4f}) | "
+            f"Goals={len(proactive_goals)}"
+        )
 
         pulse_record = {
             "pulse_index": current_pulse,
@@ -123,6 +167,8 @@ class HeartbeatDaemon:
             "goals_generated_count": len(proactive_goals),
             "goals": proactive_goals,
             "deliberation": deliberation,
+            "telemetry": live_telemetry,
+            "consolidation": consolidation_stat,
             "inner_monologue": chosen_thought,
             "system_health": "100%_OPERATIONAL",
             "daemon_active": self.is_running()

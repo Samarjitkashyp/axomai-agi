@@ -26,25 +26,19 @@ from axomai.supervision.autonomy_governor import autonomy_governor
 class TestPhase21ApiAgencyFixes(unittest.TestCase):
     """Regression suite for Part 1 API, DB, Agency, and Proactive bug fixes."""
 
-    def test_status_and_voice_audio_require_api_key_when_configured(self) -> None:
+    def test_status_requires_api_key_when_configured(self) -> None:
         with patch.dict(os.environ, {"AXOMAI_API_KEY": "secret-phase21-key"}, clear=False):
             with TestClient(app) as client:
                 r_status_unauth = client.get("/api/status")
                 self.assertEqual(r_status_unauth.status_code, 401)
 
-                r_audio_unauth = client.get("/api/voice/audio/missing.mp3")
-                self.assertEqual(r_audio_unauth.status_code, 401)
+                # /api/voice/audio/{filename} remains accessible for browser <audio src=...>
+                r_audio_missing = client.get("/api/voice/audio/missing.mp3")
+                self.assertEqual(r_audio_missing.status_code, 404)
 
                 # /api/system-health remains public for health checks
                 r_health = client.get("/api/system-health")
                 self.assertEqual(r_health.status_code, 200)
-
-                # Authorized audio request reaches handler (404 for missing file)
-                r_audio_auth = client.get(
-                    "/api/voice/audio/missing.mp3",
-                    headers={"X-API-Key": "secret-phase21-key"},
-                )
-                self.assertEqual(r_audio_auth.status_code, 404)
 
     def test_voice_audio_uses_is_relative_to_and_serves_valid_mp3(self) -> None:
         audio_dir = settings.STORAGE_DIR / "audio"
@@ -53,13 +47,9 @@ class TestPhase21ApiAgencyFixes(unittest.TestCase):
         sample_file = audio_dir / sample_name
         sample_file.write_bytes(b"ID3test")
         try:
-            with patch.dict(os.environ, {"AXOMAI_API_KEY": "k1"}, clear=False):
-                with TestClient(app) as client:
-                    ok = client.get(
-                        f"/api/voice/audio/{sample_name}",
-                        headers={"X-API-Key": "k1"},
-                    )
-                    self.assertEqual(ok.status_code, 200)
+            with TestClient(app) as client:
+                ok = client.get(f"/api/voice/audio/{sample_name}")
+                self.assertEqual(ok.status_code, 200)
         finally:
             sample_file.unlink(missing_ok=True)
 

@@ -1665,7 +1665,7 @@ def web_multi_tab_scrape(
     )
 
 
-@router.get("/voice/audio/{filename}", dependencies=[Depends(_require_api_key)])
+@router.get("/voice/audio/{filename}")
 def get_hermes_voice_audio(filename: str):
     """Serves synthesized Z6 Hermes MP3 audio files with path-traversal protection."""
     safe_name = Path(filename).name

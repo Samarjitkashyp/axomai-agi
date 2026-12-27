@@ -78,9 +78,22 @@ def cleanup_expired_or_session_documents(session_id: Optional[str] = None) -> in
     upload_root = (settings.STORAGE_DIR / "uploads").resolve()
     try:
         with Session(sync_engine) as session:
-            docs = session.query(Document).all()
-            for doc in docs:
-                meta = dict(doc.metadata_ or {}) if isinstance(doc.metadata_, dict) else {}
+            try:
+                rows = session.query(Document.id, Document.file_path, Document.metadata_).all()
+            except TypeError:
+                # Fallback for simplified mock sessions (e.g., single-arg query lambda in unit tests)
+                rows = session.query(Document).all()
+
+            for row in rows:
+                is_projected = isinstance(row, tuple) or hasattr(row, "_fields")
+                if is_projected:
+                    doc_id, file_path, raw_meta = row[0], row[1], row[2]
+                else:
+                    doc_id = getattr(row, "id", None)
+                    file_path = getattr(row, "file_path", None)
+                    raw_meta = getattr(row, "metadata_", None)
+
+                meta = dict(raw_meta or {}) if isinstance(raw_meta, dict) else {}
                 expiries = dict(meta.get("session_expiries") or {})
                 if not expiries and meta.get("session_id") and meta.get("expires_at") is not None:
                     try:
@@ -88,7 +101,7 @@ def cleanup_expired_or_session_documents(session_id: Optional[str] = None) -> in
                     except (TypeError, ValueError) as exc:
                         logger.warning(
                             "Invalid session expiry metadata for document %s: %s",
-                            getattr(doc, "id", "unknown"),
+                            doc_id if doc_id is not None else "unknown",
                             exc,
                         )
 
@@ -109,19 +122,32 @@ def cleanup_expired_or_session_documents(session_id: Optional[str] = None) -> in
                 if active_expiries:
                     meta["session_expiries"] = active_expiries
                     meta["expires_at"] = max(active_expiries.values())
-                    doc.metadata_ = meta
-                    flag_modified(doc, "metadata_")
+                    if is_projected:
+                        session.query(Document).filter(Document.id == doc_id).update(
+                            {Document.metadata_: meta},
+                            synchronize_session=False,
+                        )
+                    else:
+                        row.metadata_ = meta
+                        flag_modified(row, "metadata_")
                     continue
 
-                if doc.file_path:
+                if file_path:
                     try:
-                        fpath = Path(doc.file_path).resolve()
+                        fpath = Path(file_path).resolve()
                         if fpath.is_relative_to(upload_root) and fpath.exists():
                             fpath.unlink(missing_ok=True)
                     except Exception as f_err:
-                        logger.warning("Failed removing expired upload file %s: %s", doc.file_path, f_err)
-                session.delete(doc)
-                deleted += 1
+                        logger.warning("Failed removing expired upload file %s: %s", file_path, f_err)
+
+                if is_projected:
+                    orm_doc = session.query(Document).filter(Document.id == doc_id).first()
+                    if orm_doc is not None:
+                        session.delete(orm_doc)
+                        deleted += 1
+                else:
+                    session.delete(row)
+                    deleted += 1
             if deleted or updated:
                 session.commit()
     except Exception as exc:
@@ -1442,6 +1468,19 @@ async def get_agi_telemetry():
         "trajectory_flywheel": trajectory_collector.get_stats(),
         "budget_governance": sovereign_governor.check_mission_budget(),
     }
+
+
+@router.get("/learning/dpo-readiness", dependencies=[Depends(_require_api_key)])
+async def get_dpo_readiness() -> Dict[str, Any]:
+    """Returns DPO/SFT trajectory mining readiness and dataset statistics."""
+    try:
+        from axomai.learning.dpo_trainer_prep import dpo_trainer_prep
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"DPO trainer prep module unavailable: {exc}",
+        ) from exc
+    return dpo_trainer_prep.get_training_readiness()
 
 @router.post("/cognition/deliberate", dependencies=[Depends(_require_api_key)])
 async def trigger_cognitive_deliberation():
